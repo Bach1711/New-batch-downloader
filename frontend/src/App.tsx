@@ -1,0 +1,2750 @@
+import { useState, useEffect, useRef } from 'react'
+import { Toaster, toast } from 'sonner'
+import * as WailsApp from '../wailsjs/go/main/App'
+import { EventsOn } from '../wailsjs/runtime/runtime'
+
+interface DownloadItem {
+  id: number
+  url: string
+  progress: number
+  status: 'pending' | 'downloading' | 'completed' | 'error' | 'stopped'
+  error?: string
+  platform: string
+  date: string
+  channelIndex?: number
+  channelUrl?: string
+  // For retry selection
+  selected?: boolean
+}
+
+interface LibraryItem {
+  name: string
+  path: string
+  size: string
+  date: string
+}
+
+function App() {
+  const [outputDir, setOutputDir] = useState('')
+  const [sessionDir, setSessionDir] = useState('')
+  const [downloads, setDownloads] = useState<DownloadItem[]>([])
+  const [library, setLibrary] = useState<LibraryItem[]>([])
+  const [isDownloading, setIsDownloading] = useState(false)
+  const [nextId, setNextId] = useState(1)
+  const [quality, setQuality] = useState('best')
+  const [threads, setThreads] = useState(1)
+  const [activeTab, setActiveTab] = useState<'download' | 'library'>('download')
+  const txtInputRef = useRef<HTMLInputElement>(null)
+
+  // Channel scanning state
+  const [channels, setChannels] = useState<string[]>(Array(100).fill(''))
+  const [channelsExpanded, setChannelsExpanded] = useState(false)
+  const [scannedVideos, setScannedVideos] = useState<DownloadItem[]>([])
+  const [hasScannedVideos, setHasScannedVideos] = useState(false)
+  const [channelFilter, setChannelFilter] = useState<number | null>(null)
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'error'>('all')
+  const [isScanningChannel, setIsScanningChannel] = useState(false)
+  const [isChannelCycling, setIsChannelCycling] = useState(false)
+  const [cycleStatus, setCycleStatus] = useState('')
+
+  // Cycle tracking state
+  const [cycleChannelList, setCycleChannelList] = useState<DownloadItem[]>([])
+  const [cycleCurrentChannelIndex, setCycleCurrentChannelIndex] = useState(0)
+  const [cycleTotalVideos, setCycleTotalVideos] = useState(0)
+  const [cycleCompletedVideos, setCycleCompletedVideos] = useState(0)
+
+  // Session state
+  const [currentSession, setCurrentSession] = useState<{
+    sessionID: string
+    sessionDir: string
+    totalChannels: number
+    currentIndex: number
+    isRunning: boolean
+    isCompleted: boolean
+    channels: any[]
+  } | null>(null)
+
+  // Paused session state (for resume)
+  const [pausedSession, setPausedSession] = useState<{
+    sessionFile: string
+    pendingCount: number
+    totalCount: number
+    hasSession: boolean
+  }>({
+    sessionFile: '',
+    pendingCount: 0,
+    totalCount: 0,
+    hasSession: false
+  })
+
+  // Current progress file path (set when importing)
+  const [currentProgressFile, setCurrentProgressFile] = useState('')
+
+  // Ref for storing channel videos during scan
+  const allChannelVideosRef = useRef<{ [key: string]: string[] }>({})
+
+  // Ref for cycle channel list (to avoid stale state)
+  const cycleChannelListRef = useRef<DownloadItem[]>([])
+  const cycleCurrentChannelIndexRef = useRef(0)
+
+  // Ref to track if cycling should stop (set when user clicks stop)
+  const stopCyclingRef = useRef(false)
+
+  // Ref for hasScannedVideos to avoid stale closure in event listeners
+  const hasScannedVideosRef = useRef(false)
+
+  // Retry selection state
+  const [selectedForRetry, setSelectedForRetry] = useState<Set<number>>(new Set())
+  const [selectAllCompleted, setSelectAllCompleted] = useState(false)
+
+  useEffect(() => {
+    EventsOn('download-progress', (data: any) => {
+      const progress = data.progress || 0
+      // Update downloads list
+      setDownloads(prev => prev.map(item =>
+        item.url === data.url
+          ? { ...item, progress: progress, status: 'downloading' as const }
+          : item
+      ))
+      // Also update scannedVideos if in cycle mode
+      if (hasScannedVideosRef.current) {
+        setScannedVideos(prev => prev.map(item =>
+          item.url === data.url
+            ? { ...item, progress: progress, status: 'downloading' as const }
+            : item
+        ))
+      }
+    })
+
+    EventsOn('download-started', (data: any) => {
+      setDownloads(prev => prev.map(item =>
+        item.url === data.url
+          ? { ...item, status: 'downloading' }
+          : item
+      ))
+    })
+
+    EventsOn('download-completed', (data: any) => {
+      const updatedStatus = data.success ? 'completed' : 'error'
+      const updatedProgress = data.success ? 100 : undefined
+      
+      // Update downloads list
+      setDownloads(prev => prev.map(item =>
+        item.url === data.url
+          ? {
+              ...item,
+              progress: updatedProgress ?? item.progress,
+              status: updatedStatus,
+              error: data.error
+            }
+          : item
+      ))
+      
+      // Also update scannedVideos
+      if (hasScannedVideosRef.current) {
+        setScannedVideos(prev => prev.map(item =>
+          item.url === data.url
+            ? {
+                ...item,
+                progress: updatedProgress ?? item.progress,
+                status: updatedStatus,
+                error: data.error
+              }
+            : item
+        ))
+      }
+    })
+
+    EventsOn('download-stopped', () => {
+      // Silent, no toast
+    })
+
+    EventsOn('all-downloads-stopped', (data: any) => {
+      setDownloads(prev => prev.map(item =>
+        item.status === 'downloading'
+          ? { ...item, status: 'stopped', progress: 0 }
+          : item
+      ))
+      // Also update scannedVideos
+      if (hasScannedVideosRef.current) {
+        setScannedVideos(prev => prev.map(item =>
+          item.status === 'downloading'
+            ? { ...item, status: 'stopped', progress: 0 }
+            : item
+        ))
+      }
+    })
+
+    EventsOn('download-failed-report', (data: any) => {
+      // Silent, no toast for failed report
+    })
+
+    EventsOn('batch-download-completed', (data: any) => {
+      // Silent, handled by cycle completion
+    })
+  }, [])
+
+  // Load session on mount (only if outputDir is set)
+  useEffect(() => {
+    if (outputDir) {
+      loadSession()
+    }
+  }, [outputDir])
+
+  const loadSession = async () => {
+    if (!outputDir) return
+    
+    try {
+      // Kiểm tra phiên tạm dừng (sử dụng CheckAndLoadPausedSession)
+      const pausedResult = await WailsApp.CheckAndLoadPausedSession(outputDir)
+      console.log('[DEBUG] CheckAndLoadPausedSession result:', pausedResult)
+      
+      if (pausedResult.hasSession) {
+        setPausedSession({
+          sessionFile: pausedResult.sessionFile as string,
+          pendingCount: pausedResult.pendingCount as number,
+          totalCount: pausedResult.totalCount as number,
+          hasSession: true
+        })
+        toast.info(`Tìm thấy phiên: ${pausedResult.pendingCount}/${pausedResult.totalCount} video đang chờ. Bấm "Phiên" để kích hoạt.`)
+        return
+      }
+      
+      console.log('[DEBUG] Không có phiên nào:', pausedResult.message)
+      // Xóa trạng thái paused nếu không có session
+      setPausedSession({
+        sessionFile: '',
+        pendingCount: 0,
+        totalCount: 0,
+        hasSession: false
+      })
+    } catch (err) {
+      console.error('Load session error:', err)
+    }
+  }
+
+  // Xử lý bấm nút Phiên - kích hoạt phiên gần nhất
+  const handleSessionClick = async () => {
+    if (!outputDir) {
+      toast.error('Vui lòng chọn thư mục lưu trước')
+      return
+    }
+
+    try {
+      // Kích hoạt phiên gần nhất
+      const result = await WailsApp.ActivateLastSession(outputDir)
+
+      if (result.success) {
+        const pendingCount = result.pendingCount as number
+        const totalCount = result.totalCount as number
+        const pendingURLs = result.pendingURLs as string[]
+
+        if (pendingCount === 0) {
+          toast.success('Phiên đã hoàn thành - không còn video nào đang chờ')
+          setPausedSession({
+            sessionFile: '',
+            pendingCount: 0,
+            totalCount: 0,
+            hasSession: false
+          })
+          return
+        }
+
+        toast.info(`Đã kích hoạt phiên: ${pendingCount}/${totalCount} video đang chờ`)
+
+        // Chuyển URL thành danh sách video
+        const newVideos: DownloadItem[] = pendingURLs.map((url, idx) => ({
+          id: Date.now() + idx,
+          url: url,
+          progress: 0,
+          status: 'pending' as const,
+          platform: getDomain(url),
+          date: new Date().toISOString()
+        }))
+
+        // Thêm vào danh sách tải
+        setDownloads(newVideos)
+        setHasScannedVideos(false)
+        hasScannedVideosRef.current = false
+
+        // Cập nhật trạng thái paused
+        setPausedSession({
+          sessionFile: result.sessionFile as string,
+          pendingCount: pendingCount,
+          totalCount: totalCount,
+          hasSession: true
+        })
+
+        // Tự động bắt đầu tải
+        if (pendingCount > 0) {
+          handleStartDownload()
+        }
+      } else {
+        toast.info(result.message as string || 'Không có phiên nào để kích hoạt')
+      }
+    } catch (err) {
+      console.error('Session click error:', err)
+      toast.error('Lỗi khi kích hoạt phiên')
+    }
+  }
+
+  // Helper functions
+  const getDomain = (url: string) => {
+    try {
+      const domain = new URL(url).hostname
+      if (domain.includes('youtube') || domain.includes('youtu.be')) return 'YouTube'
+      if (domain.includes('tiktok')) return 'TikTok'
+      if (domain.includes('facebook') || domain.includes('fb')) return 'Facebook'
+      if (domain.includes('instagram')) return 'Instagram'
+      if (domain.includes('twitter') || domain.includes('x.com')) return 'X/Twitter'
+      if (domain.includes('vimeo')) return 'Vimeo'
+      return domain
+    } catch {
+      return 'Unknown'
+    }
+  }
+
+  const getUsernameFromUrl = (url: string) => {
+    try {
+      // TikTok: @username
+      const tiktokMatch = url.match(/tiktok\.com\/@([^/?]+)/)
+      if (tiktokMatch) return tiktokMatch[1].replace('@', '').split('/')[0].split('?')[0]
+
+      // YouTube: /channel/ID or /c/username or /@username
+      const ytChannelMatch = url.match(/youtube\.com\/channel\/([^/?]+)/)
+      if (ytChannelMatch) return ytChannelMatch[1]
+      const ytCMatch = url.match(/youtube\.com\/c\/([^/?]+)/)
+      if (ytCMatch) return ytCMatch[1]
+      const ytAtMatch = url.match(/youtube\.com\/@([^/?]+)/)
+      if (ytAtMatch) return ytAtMatch[1]
+
+      // Facebook: facebook.com/username or facebook.com/profile.php?id=ID
+      const fbMatch = url.match(/facebook\.com\/([^/?]+)/)
+      if (fbMatch && fbMatch[1] !== 'profile.php') return fbMatch[1]
+
+      // Instagram
+      const igMatch = url.match(/instagram\.com\/([^/?]+)/)
+      if (igMatch) return igMatch[1]
+
+      // Default: use domain
+      return new URL(url).hostname.replace(/^www\./, '').replace(/\..+$/, '')
+    } catch {
+      return 'unknown'
+    }
+  }
+
+  const getPlatformColor = (platform: string) => {
+    switch (platform) {
+      case 'YouTube': return 'bg-red-500'
+      case 'TikTok': return 'bg-pink-500'
+      case 'Facebook': return 'bg-blue-600'
+      case 'Instagram': return 'bg-gradient-to-r from-purple-500 to-pink-500'
+      case 'X/Twitter': return 'bg-gray-800'
+      case 'Vimeo': return 'bg-cyan-500'
+      default: return 'bg-slate-500'
+    }
+  }
+
+  const truncateUrl = (url: string) => {
+    if (url.length > 60) {
+      return url.substring(0, 60) + '...'
+    }
+    return url
+  }
+
+  const setCycleCurrentChannelVideos = (videos: string[]) => {
+    // This is used for UI display during cycling
+  }
+
+  const playCompletionSound = () => {
+    try {
+      const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
+      const osc1 = audioContext.createOscillator()
+      const gain1 = audioContext.createGain()
+      osc1.type = 'sine'
+      osc1.frequency.setValueAtTime(880, audioContext.currentTime)
+      gain1.gain.setValueAtTime(0.001, audioContext.currentTime)
+      gain1.gain.exponentialRampToValueAtTime(0.3, audioContext.currentTime + 0.05)
+      gain1.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.2)
+      osc1.connect(gain1)
+      gain1.connect(audioContext.destination)
+      osc1.start()
+      osc1.stop(audioContext.currentTime + 0.2)
+
+      const osc2 = audioContext.createOscillator()
+      const gain2 = audioContext.createGain()
+      osc2.type = 'sine'
+      osc2.frequency.setValueAtTime(1320, audioContext.currentTime + 0.15)
+      gain2.gain.setValueAtTime(0.001, audioContext.currentTime + 0.15)
+      gain2.gain.exponentialRampToValueAtTime(0.3, audioContext.currentTime + 0.2)
+      gain2.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.35)
+      osc2.connect(gain2)
+      gain2.connect(audioContext.destination)
+      osc2.start(audioContext.currentTime + 0.15)
+      osc2.stop(audioContext.currentTime + 0.35)
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  // Handlers
+  const handleSelectDirectory = async () => {
+    const dir = await WailsApp.SelectDirectory()
+    if (dir) {
+      setOutputDir(dir)
+      toast.success('Đã chọn thư mục lưu video')
+    }
+  }
+
+  const handleSelectSessionDirectory = async () => {
+    const dir = await WailsApp.SelectSessionDirectory()
+    if (dir) {
+      setSessionDir(dir)
+      toast.success('Đã chọn thư mục lưu file Session')
+    }
+  }
+
+  const handleAddUrls = (text: string) => {
+    const lines = text.split('\n').filter(line => {
+      const trimmed = line.trim()
+      return trimmed && (trimmed.startsWith('http://') || trimmed.startsWith('https://'))
+    })
+
+    const validatedUrls = lines.map(line => {
+      let url = line.trim()
+      url = url.replace(/[\s\u0000-\u001F\u007F-\u009F]+$/, '')
+      return url
+    })
+
+    const isTikTokUrl = (u: string) => {
+      try {
+        return new URL(u).hostname.includes('tiktok')
+      } catch {
+        return false
+      }
+    }
+    const prioritized = [
+      ...validatedUrls.filter(l => isTikTokUrl(l.trim())),
+      ...validatedUrls.filter(l => !isTikTokUrl(l.trim()))
+    ]
+
+    // Clear scannedVideos when adding URLs manually to avoid confusion
+    setScannedVideos([])
+    const newItems = prioritized.map((line, idx) => ({
+      id: nextId + idx,
+      url: line,
+      progress: 0,
+      status: 'pending' as const,
+      platform: getDomain(line),
+      date: new Date().toISOString()
+    }))
+
+    setNextId(prev => prev + prioritized.length)
+    setDownloads(prev => [...prev, ...newItems])
+    toast.success(`Đã thêm ${prioritized.length} link`)
+  }
+
+  const handleImportLink = () => txtInputRef.current?.click()
+
+  const handleLinkFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = (ev) => handleAddUrls(ev.target?.result as string)
+    reader.readAsText(file)
+    if (txtInputRef.current) txtInputRef.current.value = ''
+  }
+
+  // Import progress file and add to video list (not auto download)
+  const handleImportProgress = async () => {
+    if (!outputDir) {
+      toast.error('Vui lòng chọn thư mục lưu file trước')
+      return
+    }
+    try {
+      const txtPath = await WailsApp.OpenCSVFileDialog()
+      if (!txtPath) {
+        toast.info('Đã hủy chọn file')
+        return
+      }
+      const result = await WailsApp.ReadProgressFile(txtPath)
+      if (result[0] && !result[0].success && result[0].error) {
+        toast.error(result[0].error)
+        return
+      }
+      // Save progress file path for later update
+      setCurrentProgressFile(txtPath)
+      // Clear scanned videos when importing progress file to avoid confusion
+      setScannedVideos([])
+      // Add URLs to video list
+      const newVideos: DownloadItem[] = result.map((item: any, idx: number) => ({
+        id: Date.now() + idx,
+        url: item.url,
+        progress: 0,
+        status: 'pending' as const,
+        platform: getDomain(item.url),
+        channelIndex: 0,
+        channelUrl: '',
+        date: new Date().toISOString()
+      }))
+      setDownloads(newVideos)
+      toast.success(`Đã thêm ${newVideos.length} video vào danh sách. Nhấn "Tải" để bắt đầu.`)
+    } catch (e) {
+      console.error('Import error:', e)
+      toast.error('Lỗi khi import file')
+    }
+  }
+
+  // Import Session CSV - khôi phục tất cả video từ file session
+  const handleImportSession = async () => {
+    try {
+      const result = await WailsApp.ImportSessionCSV()
+      console.log('[IMPORT SESSION] Kết quả:', result)
+
+      if (!result.success) {
+        if (result.message === 'Đã hủy') {
+          return
+        }
+        toast.error(result.message || 'File không hợp lệ')
+        return
+      }
+
+      const allVideos = result.allVideos as any[]
+      if (!allVideos || allVideos.length === 0) {
+        toast.warning('File không có video nào')
+        return
+      }
+
+      // Xây dựng map channelUrl -> channelIndex để gán đúng kênh
+      const channelUrls: string[] = []
+      const channelUrlToIndex: { [key: string]: number } = {}
+      allVideos.forEach((v: any) => {
+        const chUrl = v.ChannelURL || v.channelURL || ''
+        if (chUrl && !channelUrlToIndex[chUrl]) {
+          channelUrlToIndex[chUrl] = channelUrls.length + 1
+          channelUrls.push(chUrl)
+        }
+      })
+      console.log('[IMPORT SESSION] Channel map:', channelUrlToIndex)
+
+      // Chuyển đổi dữ liệu thành DownloadItem, giữ nguyên status gốc
+      const importItems: DownloadItem[] = allVideos.map((v: any, idx: number) => {
+        const chUrl = v.ChannelURL || v.channelURL || ''
+        const channelIndex = channelUrlToIndex[chUrl] || 0
+        const rawStatus = (v.Status || v.status || 'pending').toLowerCase()
+        
+        // Xác định status từ CSV
+        let status: 'pending' | 'completed' | 'error' | 'downloading' | 'stopped' = 'pending'
+        if (rawStatus === 'success' || rawStatus === 'hoàn thành') {
+          status = 'completed'
+        } else if (rawStatus === 'error' || rawStatus === 'lỗi') {
+          status = 'error'
+        }
+
+        return {
+          id: Date.now() + idx,
+          url: v.VideoURL || v.videoURL || '',
+          progress: status === 'completed' ? 100 : 0,
+          status: status,
+          platform: v.Platform || v.platform || getDomain(v.VideoURL || ''),
+          date: new Date().toISOString(),
+          channelIndex: channelIndex,
+          channelUrl: chUrl
+        }
+      })
+
+      // Nạp vào downloads queue
+      setDownloads(importItems)
+      setHasScannedVideos(false)
+      // Reset filters để hiển thị tất cả video sau khi import
+      setStatusFilter('all')
+      setChannelFilter(null)
+
+      // Lưu counts để hiển thị filter
+      const pendingCount = result.pendingCount || importItems.filter(v => v.status === 'pending').length
+      const successCount = result.successCount || importItems.filter(v => v.status === 'completed').length
+      const errorCount = result.errorCount || importItems.filter(v => v.status === 'error').length
+
+      console.log('[IMPORT SESSION] Đã nạp', importItems.length, 'video từ', channelUrls.length, 'kênh')
+      toast.success(`Đã nạp ${importItems.length} video (pending: ${pendingCount}, thành công: ${successCount}, lỗi: ${errorCount})`)
+
+    } catch (e) {
+      console.error('[IMPORT SESSION] Lỗi:', e)
+      toast.error('Lỗi khi import session: ' + String(e))
+    }
+  }
+
+  // Scan channels and populate scannedVideos
+  const handleScanChannel = async () => {
+    const validChannels = channels
+      .map((url, idx) => ({ url: url.trim(), idx }))
+      .filter(c => c.url && (c.url.startsWith('http://') || c.url.startsWith('https://')))
+
+    if (validChannels.length === 0) {
+      toast.error('Vui lòng nhập ít nhất 1 link kênh')
+      return
+    }
+
+    if (!outputDir) {
+      toast.error('Vui lòng chọn thư mục lưu file trước')
+      return
+    }
+
+    // Xác định platform chính (lấy từ kênh đầu tiên)
+    const firstPlatform = getDomain(validChannels[0].url)
+
+    // Tạo session mới
+    try {
+      console.log('[DEBUG] Gọi CreateSession với outputDir:', outputDir)
+      const sessionResult = await WailsApp.CreateSession(outputDir, firstPlatform, validChannels.map(c => c.url))
+      console.log('[DEBUG] CreateSession kết quả:', sessionResult)
+      
+      if (!sessionResult.success) {
+        toast.error('Không thể tạo session: ' + sessionResult.error)
+        return
+      }
+      
+      console.log('[DEBUG] Session file path:', sessionResult.sessionFile)
+      
+      // Cập nhật session state
+      setCurrentSession({
+        sessionID: sessionResult.sessionID,
+        sessionDir: sessionResult.sessionDir,
+        totalChannels: sessionResult.totalChannels,
+        currentIndex: 0,
+        isRunning: true,
+        isCompleted: false,
+        channels: validChannels.map((c, i) => ({
+          url: c.url,
+          status: 'pending',
+          index: i + 1
+        }))
+      })
+      
+      toast.info(`Đã tạo phiên: ${sessionResult.sessionID}`)
+    } catch (err) {
+      console.error('Create session error:', err)
+    }
+
+    const totalChannels = validChannels.length
+    setIsScanningChannel(true)
+    setIsChannelCycling(true)
+    setCycleChannelList(validChannels.map(c => ({ url: c.url } as DownloadItem)))
+    setCycleCurrentChannelIndex(0)
+    setCycleTotalVideos(0)
+    setCycleCompletedVideos(0)
+    setCycleStatus(`Đang quét kênh 1/${totalChannels}...`)
+    setChannelFilter(null)
+    toast.info(`Bắt đầu quét ${totalChannels} kênh...`)
+
+    try {
+      allChannelVideosRef.current = {}
+      let successCount = 0
+      let failCount = 0
+      let allVideos: DownloadItem[] = []
+
+      for (let i = 0; i < validChannels.length; i++) {
+        const { url: channelUrl, idx: channelIdx } = validChannels[i]
+        setCycleStatus(`Đang quét kênh ${i + 1}/${totalChannels}: ${truncateUrl(channelUrl)}`)
+
+        try {
+          const urls = await WailsApp.GetChannelVideos(channelUrl)
+          if (urls && urls.length > 0) {
+            const uniqueUrls = Array.from(new Set(urls))
+            allChannelVideosRef.current[channelUrl] = uniqueUrls
+            successCount++
+
+            // Create progress file for this channel immediately after scanning
+            if (outputDir) {
+              try {
+                const csvPath = await WailsApp.CreateChannelProgressCsv(channelUrl, outputDir, uniqueUrls)
+                if (csvPath) {
+                  toast.info(`Đã lưu danh sách: progress.csv`)
+                  setCurrentProgressFile(csvPath) // CRITICAL: Save for later update
+                }
+              } catch (txtErr) {
+                console.error('CreateChannelProgressCSV error:', txtErr)
+              }
+            }
+
+            const channelVideos: DownloadItem[] = uniqueUrls.map((url, idx) => ({
+              id: Date.now() + i * 10000 + idx,
+              url,
+              progress: 0,
+              status: 'pending' as const,
+              platform: getDomain(url),
+              channelIndex: i + 1,
+              channelUrl: channelUrl,
+              date: new Date().toISOString()
+            }))
+            allVideos = [...allVideos, ...channelVideos]
+
+            // Cập nhật session với danh sách video đã quét
+            try {
+              // Thêm video vào session CSV (mỗi dòng = 1 video)
+              const videosToAdd = uniqueUrls.map((videoUrl: string) => ({
+                channelURL: channelUrl,
+                platform: getDomain(videoUrl),
+                username: getUsernameFromUrl(channelUrl),
+                videoURL: videoUrl
+              }))
+              await WailsApp.AddVideosToSession(videosToAdd)
+            } catch (e) {
+              console.error('AddVideosToSession error:', e)
+            }
+
+            toast.success(`Kênh ${i + 1}: Tìm thấy ${uniqueUrls.length} video`)
+          } else {
+            failCount++
+            allChannelVideosRef.current[channelUrl] = []
+            toast.warning(`Kênh ${i + 1}: Không tìm thấy video nào`)
+          }
+        } catch (err) {
+          failCount++
+          allChannelVideosRef.current[channelUrl] = []
+          toast.error(`Kênh ${i + 1}: Lỗi - ${String(err)}`)
+        }
+      }
+
+      if (successCount === 0) {
+        toast.error('Không tìm thấy video nào từ tất cả các kênh')
+        setIsScanningChannel(false)
+        setIsChannelCycling(false)
+        setCycleStatus('')
+        // Xóa session nếu không có video
+        WailsApp.ClearSession()
+        setCurrentSession(null)
+        return
+      }
+
+      // Cập nhật session với danh sách video đã quét
+      if (currentSession) {
+        setCurrentSession(prev => prev ? {
+          ...prev,
+          channels: validChannels.map((c, i) => ({
+            ...prev.channels[i],
+            status: allChannelVideosRef.current[c.url]?.length > 0 ? 'scanned' : 'failed'
+          }))
+        } : null)
+      }
+
+      setScannedVideos(allVideos)
+      setHasScannedVideos(true)
+      hasScannedVideosRef.current = true
+      // Reset filters để hiển thị tất cả video sau khi quét
+      setStatusFilter('all')
+      setChannelFilter(null)
+      setCycleStatus(`Quét xong: ${successCount} kênh, ${allVideos.length} video`)
+      toast.success(`Quét xong: ${successCount} kênh có video${failCount > 0 ? `, ${failCount} kênh thất bại` : ''}. Nhấn "Tải" để bắt đầu tải.`)
+      console.log('[SCAN] Đã set scannedVideos với', allVideos.length, 'video, statusFilter = all')
+      setIsScanningChannel(false)
+    } catch (err) {
+      toast.error('Quét link kênh thất bại: ' + String(err))
+      setIsScanningChannel(false)
+      setIsChannelCycling(false)
+      setCycleStatus('')
+      // Xóa session nếu lỗi
+      WailsApp.ClearSession()
+      setCurrentSession(null)
+    }
+  }
+
+  // Stop the download cycle
+  const handleStopCycle = () => {
+    setIsChannelCycling(false)
+    hasScannedVideosRef.current = false
+    setIsDownloading(false)
+    cycleCurrentChannelIndexRef.current = 0
+    setScannedVideos(prev => prev.map(v =>
+      v.status === 'downloading' ? { ...v, status: 'pending' as const } : v
+    ))
+    setDownloads([])
+    
+    // Cập nhật session
+    if (currentSession) {
+      WailsApp.StopSession()
+      setCurrentSession(prev => prev ? { ...prev, isRunning: false } : null)
+    }
+    
+    toast.info('Đã dừng tải kênh')
+  }
+
+  // Start downloading scanned videos with auto-advance
+  const handleStartScannedDownload = () => {
+    if (!outputDir) {
+      toast.error('Vui lòng chọn thư mục lưu file trước')
+      return
+    }
+
+    if (scannedVideos.length === 0) {
+      toast.error('Không có video nào để tải')
+      return
+    }
+
+    const channelIndices = [...new Set(
+      scannedVideos.map(v => v.channelIndex).filter((x): x is number => x !== undefined)
+    )].sort((a, b) => (a ?? 0) - (b ?? 0))
+
+    if (channelIndices.length === 0) {
+      toast.error('Không tìm thấy thông tin kênh')
+      return
+    }
+
+    setIsDownloading(true)
+    setIsChannelCycling(true)
+    stopCyclingRef.current = false // Reset stop flag when starting new cycle
+    cycleChannelListRef.current = scannedVideos
+    setCycleChannelList(scannedVideos)
+    cycleCurrentChannelIndexRef.current = 0
+    setCycleCurrentChannelIndex(0)
+    setCycleTotalVideos(scannedVideos.length)
+    setCycleCompletedVideos(0)
+    setChannelFilter(null)
+
+    toast.info(`Bắt đầu tải ${channelIndices.length} kênh...`)
+    processNextChannelInCycle()
+  }
+
+  // Auto-advance: process next channel in cycle
+  const processNextChannelInCycle = async () => {
+    // Check if stopped
+    if (stopCyclingRef.current) {
+      setIsChannelCycling(false)
+      setIsDownloading(false)
+      // Đặt lại trạng thái thành pending (vì chưa tải thực sự)
+      setDownloads(prev => prev.map(item =>
+        item.status === 'downloading'
+          ? { ...item, status: 'pending', progress: 0 }
+          : item
+      ))
+      toast.warning('Đã dừng tất cả')
+      return
+    }
+
+    // Get fresh values from refs
+    const allVideos = cycleChannelListRef.current
+    const currentIndex = cycleCurrentChannelIndexRef.current
+
+    const channelIndices = [...new Set(
+      allVideos.map(v => v.channelIndex).filter((x): x is number => x !== undefined)
+    )].sort((a, b) => (a ?? 0) - (b ?? 0))
+
+    // Check if all channels are done
+    if (currentIndex >= channelIndices.length) {
+      setIsChannelCycling(false)
+      setIsDownloading(false)
+      toast.success(`Hoàn thành tất cả ${channelIndices.length} kênh!`)
+      playCompletionSound()
+      return
+    }
+
+    const currentChannelIdx = channelIndices[currentIndex]
+    const channelVideos = allVideos.filter(v => v.channelIndex === currentChannelIdx)
+    const currentChannelUrl = channelVideos[0]?.channelUrl || `Kênh ${currentChannelIdx}`
+
+    setCycleStatus(`Đang tải kênh ${currentIndex + 1}/${channelIndices.length}: ${truncateUrl(currentChannelUrl)}`)
+    setChannelFilter(currentChannelIdx)
+
+    if (channelVideos.length === 0) {
+      // Skip to next channel
+      cycleCurrentChannelIndexRef.current = currentIndex + 1
+      setCycleCurrentChannelIndex(currentIndex + 1)
+      setTimeout(() => processNextChannelInCycle(), 500)
+      return
+    }
+
+    setDownloads(channelVideos.map(v => ({ ...v, status: 'downloading' as const })))
+    setIsDownloading(true)
+
+    const urls = channelVideos.map(v => v.url)
+
+    try {
+      // CRITICAL: Use StartBatchDownloadWithProgress to update progress file
+      const result = await WailsApp.StartBatchDownloadWithProgress(urls, outputDir, quality, threads, currentProgressFile)
+
+      // Kiểm tra stop flag NGAY SAU KHI nhận kết quả, TRƯỚC KHI cập nhật state
+      if (stopCyclingRef.current) {
+        setIsChannelCycling(false)
+        setIsDownloading(false)
+        // Đặt lại trạng thái thành pending (vì chưa tải thực sự)
+        setDownloads(prev => prev.map(item =>
+          item.status === 'downloading'
+            ? { ...item, status: 'pending', progress: 0 }
+            : item
+        ))
+        toast.warning('Đã dừng tất cả')
+        return
+      }
+
+      const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
+
+      setCycleCompletedVideos(prev => prev + successCount)
+
+      // Cập nhật session CSV với status từng video
+      // Nếu error = "stopped" thì không cập nhật CSV (giữ pending)
+      for (const item of result) {
+        if (item.error === 'stopped') continue // Bỏ qua video bị dừng
+        const status = item.success ? 'success' : 'error'
+        const errorMsg = item.error || ''
+        try {
+          await WailsApp.UpdateVideoStatusInSession(item.url, status, errorMsg)
+        } catch (e) {
+          console.error('UpdateVideoStatusInSession error:', e)
+        }
+      }
+
+      // Cập nhật scannedVideos (khi scan)
+      setScannedVideos(prev => prev.map(v => {
+        if (v.channelIndex !== currentChannelIdx) return v
+        const resultItem = result.find((r: any) => r.url === v.url)
+        if (resultItem) {
+          // Nếu error = "stopped" thì đặt thành pending
+          if (resultItem.error === 'stopped') {
+            return { ...v, status: 'pending' as const, progress: 0 }
+          }
+          return { ...v, status: resultItem.success ? 'completed' as const : 'error' as const }
+        }
+        return v
+      }))
+
+      // Cập nhật downloads (khi import) - cập nhật cả những video đang tải
+      setDownloads(prev => prev.map(v => {
+        const resultItem = result.find((r: any) => r.url === v.url)
+        if (resultItem) {
+          // Nếu error = "stopped" thì đặt thành pending
+          if (resultItem.error === 'stopped') {
+            return { ...v, status: 'pending' as const, progress: 0 }
+          }
+          return { ...v, status: resultItem.success ? 'completed' as const : 'error' as const, progress: resultItem.success ? 100 : 0 }
+        }
+        // Giữ nguyên video không thuộc kênh hiện tại
+        return v
+      }))
+
+      // Write channel log file
+      await WailsApp.WriteChannelDownloadLog(currentChannelUrl, outputDir, result)
+
+      // Move to next channel
+      // Kiểm tra stop flag trước khi chuyển kênh
+      if (stopCyclingRef.current) {
+        setIsChannelCycling(false)
+        setIsDownloading(false)
+        // Đặt lại trạng thái thành pending (vì chưa tải thực sự)
+        setDownloads(prev => prev.map(item =>
+          item.status === 'downloading'
+            ? { ...item, status: 'pending', progress: 0 }
+            : item
+        ))
+        toast.warning('Đã dừng tất cả')
+        return
+      }
+
+      const nextChannelIndex = currentIndex + 1
+      
+      if (nextChannelIndex >= channelIndices.length) {
+        // All channels done
+        setIsChannelCycling(false)
+        setIsDownloading(false)
+        
+        // Đánh dấu session hoàn thành
+        if (currentSession) {
+          WailsApp.CompleteSession()
+          setCurrentSession(prev => prev ? { ...prev, isCompleted: true, isRunning: false } : null)
+        }
+        
+        toast.success(`Hoàn thành tất cả ${channelIndices.length} kênh!`)
+        playCompletionSound()
+      } else {
+        // Cập nhật session - kênh hiện tại hoàn thành
+        if (currentSession) {
+          WailsApp.MoveToNextChannel()
+          setCurrentSession(prev => prev ? { ...prev, currentIndex: nextChannelIndex } : null)
+        }
+        
+        // Continue with next channel
+        cycleCurrentChannelIndexRef.current = nextChannelIndex
+        setCycleCurrentChannelIndex(nextChannelIndex)
+        setTimeout(() => processNextChannelInCycle(), 1500)
+      }
+    } catch (err) {
+      console.error('Download error:', err)
+
+      // Kiểm tra stop flag trước khi xử lý error
+      if (stopCyclingRef.current) {
+        setIsChannelCycling(false)
+        setIsDownloading(false)
+        // Đặt lại trạng thái thành pending (vì chưa tải thực sự)
+        setDownloads(prev => prev.map(item =>
+          item.status === 'downloading'
+            ? { ...item, status: 'pending', progress: 0 }
+            : item
+        ))
+        toast.warning('Đã dừng tất cả')
+        return
+      }
+
+      // Still write log on error
+      await WailsApp.WriteChannelDownloadLog(currentChannelUrl, outputDir, urls.map((u: string) => ({ url: u, success: false, error: String(err) })))
+      
+      // Cập nhật downloads với error status
+      setDownloads(prev => prev.map(v => {
+        if (v.channelIndex !== currentChannelIdx) return v
+        return { ...v, status: 'error' as const, progress: 0 }
+      }))
+      
+      // Cập nhật session - kênh hiện tại thất bại
+      if (currentSession) {
+        WailsApp.MoveToNextChannel()
+        setCurrentSession(prev => prev ? { ...prev, currentIndex: currentIndex + 1 } : null)
+      }
+      
+      // Move to next channel even on error
+      const nextChannelIndex = currentIndex + 1
+      
+      if (nextChannelIndex >= channelIndices.length) {
+        setIsChannelCycling(false)
+        setIsDownloading(false)
+        
+        if (currentSession) {
+          WailsApp.CompleteSession()
+          setCurrentSession(prev => prev ? { ...prev, isCompleted: true, isRunning: false } : null)
+        }
+        
+        toast.success(`Hoàn thành tất cả ${channelIndices.length} kênh!`)
+        playCompletionSound()
+      } else {
+        cycleCurrentChannelIndexRef.current = nextChannelIndex
+        setCycleCurrentChannelIndex(nextChannelIndex)
+        setTimeout(() => processNextChannelInCycle(), 1500)
+      }
+    }
+  }
+
+  const handleClearCompleted = () => {
+    const count = downloads.filter(item => item.status === 'completed').length
+    setDownloads(prev => prev.filter(item => item.status !== 'completed'))
+    if (scannedVideos.length > 0) {
+      setScannedVideos(prev => prev.filter(item => item.status !== 'completed'))
+    }
+    if (count > 0) {
+      toast.info(`Đã xóa ${count} video đã hoàn thành`)
+    }
+  }
+
+  const handleClearPending = () => {
+    const pendingList = hasScannedVideos ? scannedVideos : downloads
+    const pendingCount = pendingList.filter(item => item.status === 'pending').length
+    
+    if (hasScannedVideos) {
+      setScannedVideos(prev => prev.filter(item => item.status !== 'pending'))
+    } else {
+      setDownloads(prev => prev.filter(item => item.status !== 'pending'))
+    }
+    
+    if (pendingCount > 0) {
+      toast.info(`Đã xóa ${pendingCount} video đang chờ`)
+    }
+  }
+
+  const handleClearAll = () => {
+    const totalCount = hasScannedVideos ? scannedVideos.length : downloads.length
+    setDownloads([])
+    setHasScannedVideos(false)
+    hasScannedVideosRef.current = false
+    setScannedVideos([])
+    
+    // Xóa session
+    WailsApp.ClearSession()
+    setCurrentSession(null)
+    setIsChannelCycling(false)
+    
+    // Reset retry selection
+    setSelectedForRetry(new Set())
+    setSelectAllCompleted(false)
+    
+    if (totalCount > 0) {
+      toast.info(`Đã xóa ${totalCount} video`)
+    }
+  }
+
+  // Handle retry selected videos (completed or error)
+  const handleRetrySelected = () => {
+    const selected = selectedForRetry
+    if (selected.size === 0) {
+      toast.warning('Chưa chọn video nào để tải lại')
+      return
+    }
+
+    // Get videos to retry
+    const videosToRetry = (hasScannedVideos ? scannedVideos : downloads).filter(v => selected.has(v.id))
+    
+    // Update status to pending
+    const updateList = (list: DownloadItem[]) => list.map(item =>
+      selected.has(item.id)
+        ? { ...item, status: 'pending' as const, progress: 0, error: undefined }
+        : item
+    )
+
+    if (hasScannedVideos) {
+      setScannedVideos(updateList)
+    }
+    setDownloads(updateList)
+    
+    // Clear selection
+    setSelectedForRetry(new Set())
+    setSelectAllCompleted(false)
+    
+    toast.info(`Đã thêm ${selected.size} video vào danh sách chờ tải lại`)
+  }
+
+  // Handle select all completed/error videos
+  const handleSelectAllCompleted = (checked: boolean) => {
+    setSelectAllCompleted(checked)
+    const targetStatuses = ['completed', 'error']
+    // Sử dụng danh sách ĐÃ LỌC (filtered) thay vì danh sách gốc
+    const filteredList = getFilteredVideoList()
+
+    if (checked) {
+      const newSelection = new Set(
+        filteredList.filter(v => targetStatuses.includes(v.status)).map(v => v.id)
+      )
+      setSelectedForRetry(newSelection)
+    } else {
+      setSelectedForRetry(new Set())
+    }
+  }
+
+  // Handle individual video selection toggle
+  const handleToggleRetrySelection = (id: number) => {
+    setSelectedForRetry(prev => {
+      const newSet = new Set(prev)
+      if (newSet.has(id)) {
+        newSet.delete(id)
+      } else {
+        newSet.add(id)
+      }
+      // Update selectAllCompleted state
+      const list = hasScannedVideos ? scannedVideos : downloads
+      const targetStatuses = ['completed', 'error']
+      const targetIds = new Set(list.filter(v => targetStatuses.includes(v.status)).map(v => v.id))
+      setSelectAllCompleted(targetIds.size > 0 && [...targetIds].every(id => newSet.has(id)))
+      return newSet
+    })
+  }
+
+  const handleRemoveItem = (id: number) => {
+    if (hasScannedVideos) {
+      setScannedVideos(prev => prev.filter(item => item.id !== id))
+    } else {
+      setDownloads(prev => prev.filter(item => item.id !== id))
+    }
+  }
+
+  const handleMoveUp = (index: number) => {
+    if (index === 0) return
+    if (hasScannedVideos) {
+      setScannedVideos(prev => {
+        const newList = [...prev]
+        ;[newList[index - 1], newList[index]] = [newList[index], newList[index - 1]]
+        return newList
+      })
+    } else {
+      setDownloads(prev => {
+        const newList = [...prev]
+        ;[newList[index - 1], newList[index]] = [newList[index], newList[index - 1]]
+        return newList
+      })
+    }
+  }
+
+  const handleMoveDown = (index: number) => {
+    if (hasScannedVideos) {
+      setScannedVideos(prev => {
+        if (index === prev.length - 1) return prev
+        const newList = [...prev]
+        ;[newList[index], newList[index + 1]] = [newList[index + 1], newList[index]]
+        return newList
+      })
+    } else {
+      setDownloads(prev => {
+        if (index === prev.length - 1) return prev
+        const newList = [...prev]
+        ;[newList[index], newList[index + 1]] = [newList[index + 1], newList[index]]
+        return newList
+      })
+    }
+  }
+
+  const handleStopAll = async () => {
+    try {
+      // Gọi StopDownload() - sử dụng Context Cancellation để kill tiến trình tức thì
+      await WailsApp.StopDownload()
+    } catch (e) {
+      console.error('StopDownload error:', e)
+    }
+    // Đặt cờ dừng để ngăn chuyển sang kênh tiếp theo
+    stopCyclingRef.current = true
+    setIsDownloading(false)
+    setIsChannelCycling(false)
+    
+    // Lưu trạng thái session ngay lập tức khi dừng
+    if (currentSession?.sessionDir && downloads.length > 0) {
+      try {
+        // Chuyển đổi downloads thành định dạng phù hợp
+        const videosToSave = downloads.map(v => ({
+          channelUrl: v.channelUrl || '',
+          platform: v.platform || '',
+          url: v.url,
+          status: v.status
+        }))
+        const savedFile = await WailsApp.SaveCurrentSessionState(currentSession.sessionDir, videosToSave)
+        if (savedFile) {
+          console.log('[STOP] Đã lưu trạng thái vào:', savedFile)
+        }
+      } catch (e) {
+        console.error('SaveCurrentSessionState error:', e)
+      }
+    }
+    
+    // Đặt lại trạng thái thành pending (vì chưa tải thực sự)
+    setDownloads(prev => prev.map(item =>
+      item.status === 'downloading'
+        ? { ...item, status: 'pending', progress: 0 }
+        : item
+    ))
+    toast.warning('Đã dừng tất cả và lưu trạng thái')
+  }
+
+  // Bắt đầu channel cycling từ downloads (dùng khi import session)
+  const startChannelCyclingFromDownloads = async (pendingItems: DownloadItem[], channelIndices: number[]) => {
+    // Khởi tạo file Session trước khi bắt đầu tải
+    try {
+      const sessionResult = await WailsApp.InitSessionCSVWrapper(sessionDir)
+      if (sessionResult) {
+        console.log('[SESSION] Đã khởi tạo file Session:', sessionResult)
+      }
+    } catch (err) {
+      console.error('[SESSION] Lỗi khởi tạo file Session:', err)
+    }
+
+    setIsDownloading(true)
+    setIsChannelCycling(true)
+    stopCyclingRef.current = false // Reset stop flag when starting new cycle
+    cycleChannelListRef.current = pendingItems // Dùng pendingItems thay vì scannedVideos
+    setCycleChannelList(pendingItems)
+    cycleCurrentChannelIndexRef.current = 0
+    setCycleCurrentChannelIndex(0)
+    setCycleTotalVideos(pendingItems.length)
+    setCycleCompletedVideos(0)
+    setChannelFilter(null)
+
+    toast.info(`Bắt đầu tải ${channelIndices.length} kênh...`)
+    processNextChannelInCycle()
+  }
+
+  const handleStartDownload = async () => {
+    // Validate: Kiểm tra cả thư mục Video và thư mục Session
+    if (!outputDir) {
+      toast.error('Vui lòng chọn thư mục lưu Video')
+      return
+    }
+
+    if (!sessionDir) {
+      toast.error('Vui lòng chọn thư mục lưu File Session')
+      return
+    }
+
+    const videoList = hasScannedVideos ? scannedVideos : downloads
+    if (videoList.length === 0) {
+      toast.error('Vui lòng thêm ít nhất một link video')
+      return
+    }
+
+    const pendingItems = videoList.filter(item => item.status === 'pending' || item.status === 'stopped')
+    if (pendingItems.length === 0) {
+      toast.error('Không có video nào đang chờ')
+      return
+    }
+
+    // Kiểm tra số kênh - nếu có nhiều kênh thì dùng channel cycling
+    const channelIndices = [...new Set(
+      pendingItems.map(v => v.channelIndex).filter((x): x is number => x !== undefined)
+    )].sort((a, b) => (a ?? 0) - (b ?? 0))
+
+    console.log('[START DOWNLOAD] Phát hiện', channelIndices.length, 'kênh:', channelIndices)
+
+    if (channelIndices.length > 1) {
+      // Nhiều kênh - dùng channel cycling như khi scan
+      console.log('[START DOWNLOAD] Chạy channel cycling với', channelIndices.length, 'kênh')
+      startChannelCyclingFromDownloads(pendingItems, channelIndices)
+      return
+    }
+
+    // Một kênh hoặc không có channel - dùng batch bình thường
+    const pendingUrls = [
+      ...pendingItems.filter(i => i.platform === 'TikTok').map(i => i.url),
+      ...pendingItems.filter(i => i.platform !== 'TikTok').map(i => i.url)
+    ]
+
+    // Update status to downloading
+    if (hasScannedVideos) {
+      setScannedVideos(prev => prev.map(item =>
+        item.status === 'pending' || item.status === 'stopped'
+          ? { ...item, progress: 0, status: 'downloading' as const }
+          : item
+      ))
+      const itemsToAdd = videoList.filter(item => item.status === 'pending' || item.status === 'stopped')
+      setDownloads(itemsToAdd.map(item => ({ ...item, status: 'downloading' as const })))
+    } else {
+      setDownloads(prev => prev.map(item =>
+        item.status === 'pending' || item.status === 'stopped'
+          ? { ...item, progress: 0, status: 'downloading' as const }
+          : item
+      ))
+    }
+    
+    setIsDownloading(true)
+    toast.info(`Bắt đầu tải ${pendingUrls.length} video`)
+
+    try {
+      // Khởi tạo file Session trước khi bắt đầu tải
+      const sessionResult = await WailsApp.InitSessionCSVWrapper(sessionDir)
+      if (sessionResult) {
+        console.log('[SESSION] Đã khởi tạo file Session:', sessionResult)
+      } else {
+        console.log('[SESSION] Cảnh báo: Không tạo được file Session')
+      }
+
+      // Use StartBatchDownloadWithProgress to update progress file
+      const result = await WailsApp.StartBatchDownloadWithProgress(pendingUrls, outputDir, quality, threads, currentProgressFile)
+      // Đếm thành công thực sự (không phải video bị dừng)
+      const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
+      const stoppedCount = result.filter((item: any) => item.error === 'stopped').length
+      const failedCount = result.length - successCount - stoppedCount
+
+      // Cập nhật scannedVideos với results
+      if (hasScannedVideos) {
+        setScannedVideos(prev => prev.map(item => {
+          if (item.status !== 'downloading') return item
+          const resultItem = result.find((r: any) => r.url === item.url)
+          if (resultItem) {
+            // Nếu error = "stopped" thì đặt thành pending
+            if (resultItem.error === 'stopped') {
+              return { ...item, status: 'pending' as const, progress: 0 }
+            }
+            if (resultItem.success) {
+              return { ...item, status: 'completed' as const, progress: 100 }
+            }
+            return { ...item, status: 'error' as const, error: resultItem.error }
+          }
+          return item
+        }))
+      }
+
+      // Cập nhật downloads với results
+      setDownloads(prev => prev.map(item => {
+        if (item.status !== 'downloading') return item
+        const resultItem = result.find((r: any) => r.url === item.url)
+        if (resultItem) {
+          // Nếu error = "stopped" thì đặt thành pending
+          if (resultItem.error === 'stopped') {
+            return { ...item, status: 'pending' as const, progress: 0 }
+          }
+          if (resultItem.success) {
+            return { ...item, status: 'completed' as const, progress: 100 }
+          }
+          return { ...item, status: 'error' as const, error: resultItem.error }
+        }
+        return item
+      }))
+
+      if (isChannelCycling) {
+        setCycleCompletedVideos(prev => prev + successCount)
+      }
+
+      toast.success(`Đã hoàn thành batch: ${successCount}/${result.length} video${failedCount > 0 ? `, lỗi ${failedCount}` : ''}${stoppedCount > 0 ? `, dừng ${stoppedCount}` : ''}`)
+      playCompletionSound()
+
+      // Reset progress file after download completes
+      setCurrentProgressFile('')
+
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification('Batch Video Downloader', {
+          body: `Đã tải xong ${successCount}/${result.length} video`
+        })
+      }
+    } catch (err) {
+      console.error('Download error:', err)
+      toast.error('Lỗi kết nối: ' + String(err))
+      
+      // Update scannedVideos with error
+      if (hasScannedVideos) {
+        setScannedVideos(prev => prev.map(item =>
+          item.status === 'downloading'
+            ? { ...item, status: 'error' as const, error: String(err) }
+            : item
+        ))
+      }
+      
+      // Update downloads with error
+      setDownloads(prev => prev.map(item =>
+        item.status === 'downloading'
+          ? { ...item, status: 'error' as const, error: String(err) }
+          : item
+      ))
+    } finally {
+      setIsDownloading(false)
+    }
+  }
+
+  // Computed values - use scannedVideos when hasScannedVideos is true
+  const videoList = hasScannedVideos ? scannedVideos : downloads
+  const completedCount = videoList.filter(d => d.status === 'completed').length
+  const downloadingCount = videoList.filter(d => d.status === 'downloading').length
+  const errorCount = videoList.filter(d => d.status === 'error').length
+  const pendingCount = videoList.filter(d => d.status === 'pending').length
+  const resumableCount = videoList.filter(d => d.status === 'pending' || d.status === 'stopped').length
+
+  // Get filtered video list
+  const getVideoList = () => hasScannedVideos ? scannedVideos : downloads
+
+  const getFilteredVideoList = () => {
+    const list = getVideoList()
+    let filtered = channelFilter !== null
+      ? list.filter(v => v.channelIndex === channelFilter)
+      : list
+    
+    // Lọc theo status
+    if (statusFilter !== 'all') {
+      filtered = filtered.filter(v => v.status === statusFilter)
+    }
+    
+    return filtered
+  }
+
+  const filteredVideoList = getFilteredVideoList()
+
+  // Reset selection when filter changes
+  useEffect(() => {
+    setSelectAllCompleted(false)
+    setSelectedForRetry(new Set())
+  }, [statusFilter, channelFilter])
+
+  // Get unique channel indices for filter dropdown
+  const getUniqueChannelIndices = () => {
+    // Lấy channel indices từ scannedVideos (khi scan) hoặc downloads (khi import)
+    const videoSource = hasScannedVideos ? scannedVideos : downloads
+    return [...new Set(
+      videoSource.map(v => v.channelIndex).filter((x): x is number => x !== undefined)
+    )].sort((a, b) => a - b)
+  }
+
+  // Get status counts for filter badges
+  const getStatusCounts = () => {
+    const list = getVideoList()
+    const channelList = channelFilter !== null
+      ? list.filter(v => v.channelIndex === channelFilter)
+      : list
+    
+    return {
+      all: channelList.length,
+      pending: channelList.filter(v => v.status === 'pending').length,
+      completed: channelList.filter(v => v.status === 'completed').length,
+      error: channelList.filter(v => v.status === 'error').length
+    }
+  }
+
+  const statusCounts = getStatusCounts()
+  const uniqueChannelIndices = getUniqueChannelIndices()
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white">
+      <Toaster
+        position="bottom-right"
+        toastOptions={{
+          style: {
+            background: '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155'
+          }
+        }}
+      />
+
+      <input type="file" ref={txtInputRef} onChange={handleLinkFileChange} accept=".txt,.url,.m3u,.m3u8" className="hidden" />
+
+      <div className="max-w-6xl mx-auto p-6 space-y-6">
+        {/* Header */}
+        <div className="text-center py-4">
+          <h1 className="text-4xl font-bold bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 bg-clip-text text-transparent">
+            MASYS Video Downloader
+          </h1>
+          <p className="text-slate-400 mt-2">Hỗ trợ YouTube, TikTok, Facebook, Instagram và nhiều hơn</p>
+        </div>
+
+        {/* Tabs */}
+        <div className="flex gap-2 bg-slate-800/50 p-1 rounded-xl w-fit mx-auto">
+          <button
+            onClick={() => setActiveTab('download')}
+            className={`px-6 py-2 rounded-lg font-medium transition-all duration-200 ${
+              activeTab === 'download'
+                ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg'
+                : 'text-slate-400 hover:text-white hover:bg-slate-700'
+            }`}
+          >
+            Tải Video
+          </button>
+          <button
+            onClick={() => setActiveTab('library')}
+            className={`px-6 py-2 rounded-lg font-medium transition-all duration-200 ${
+              activeTab === 'library'
+                ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg'
+                : 'text-slate-400 hover:text-white hover:bg-slate-700'
+            }`}
+          >
+            Thư Viện ({library.length})
+          </button>
+        </div>
+
+        {activeTab === 'download' ? (
+          <>
+            {/* Settings Bar */}
+            <SettingsBar
+              outputDir={outputDir}
+              sessionDir={sessionDir}
+              quality={quality}
+              threads={threads}
+              isDownloading={isDownloading}
+              onSelectDirectory={handleSelectDirectory}
+              onSelectSessionDirectory={handleSelectSessionDirectory}
+              onQualityChange={setQuality}
+              onThreadsChange={(v) => setThreads(Number(v))}
+            />
+
+            {/* Import Buttons */}
+            <ImportButtons
+              isDownloading={isDownloading}
+              completedCount={completedCount}
+              pendingCount={pendingCount}
+              downloadsLength={downloads.length}
+              onImportLink={handleImportLink}
+              onImportProgress={handleImportProgress}
+              onClearCompleted={handleClearCompleted}
+              onClearPending={handleClearPending}
+              onClearAll={handleClearAll}
+              onImportSession={handleImportSession}
+            />
+
+            {/* Channel Section */}
+            <ChannelSection
+              channels={channels}
+              channelsExpanded={channelsExpanded}
+              isDownloading={isDownloading}
+              isScanningChannel={isScanningChannel}
+              isChannelCycling={isChannelCycling}
+              cycleCurrentChannelIndex={cycleCurrentChannelIndex}
+              cycleChannelListLength={cycleChannelList.length}
+              cycleStatus={cycleStatus}
+              cycleCompletedVideos={cycleCompletedVideos}
+              cycleTotalVideos={cycleTotalVideos}
+              hasScannedVideos={hasScannedVideos}
+              scannedVideos={scannedVideos}
+              onChannelsChange={setChannels}
+              onRemoveChannel={(idx) => setChannels(prev => prev.filter((_, i) => i !== idx))}
+              onClearAllChannels={() => setChannels([])}
+              onStopCycle={handleStopCycle}
+              onToggleExpand={() => setChannelsExpanded(!channelsExpanded)}
+              onScanChannel={handleScanChannel}
+              onStartScannedDownload={handleStartScannedDownload}
+              onSessionClick={handleSessionClick}
+              pausedSession={pausedSession}
+              currentSession={currentSession}
+            />
+
+            {/* Quick Add */}
+            <QuickAddSection
+              isDownloading={isDownloading}
+              onAddUrls={handleAddUrls}
+            />
+
+            {/* Video List */}
+            <VideoListSection
+              videoList={getVideoList()}
+              filteredList={filteredVideoList}
+              hasScannedVideos={hasScannedVideos}
+              channelFilter={channelFilter}
+              uniqueChannelIndices={uniqueChannelIndices}
+              statusFilter={statusFilter}
+              statusCounts={statusCounts}
+              isDownloading={isDownloading}
+              downloadsLength={downloads.length}
+              pendingCount={pendingCount}
+              downloadingCount={downloadingCount}
+              completedCount={completedCount}
+              errorCount={errorCount}
+              selectedForRetry={selectedForRetry}
+              selectAllCompleted={selectAllCompleted}
+              onChannelFilterChange={setChannelFilter}
+              onStatusFilterChange={setStatusFilter}
+              onRemoveItem={handleRemoveItem}
+              onMoveUp={handleMoveUp}
+              onMoveDown={handleMoveDown}
+              onToggleSelectItem={handleToggleRetrySelection}
+              onSelectAllCompleted={handleSelectAllCompleted}
+              onRetrySelected={handleRetrySelected}
+              onClearSelection={() => {
+                setSelectedForRetry(new Set())
+                setSelectAllCompleted(false)
+              }}
+            />
+
+            {/* Action Buttons */}
+            <ActionButtons
+              pendingCount={pendingCount}
+              isDownloading={isDownloading}
+              onClearPending={handleClearPending}
+              onStartDownload={handleStartDownload}
+              onStopAll={handleStopAll}
+            />
+          </>
+        ) : (
+          <LibraryTab outputDir={outputDir} />
+        )}
+
+        {/* Footer */}
+        <div className="text-center text-slate-500 text-sm py-4">
+          MASYS Video Downloader • Powered by yt-dlp
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ============ Sub-Components ============
+
+function SettingsBar({
+  outputDir,
+  sessionDir,
+  quality,
+  threads,
+  isDownloading,
+  onSelectDirectory,
+  onSelectSessionDirectory,
+  onQualityChange,
+  onThreadsChange
+}: {
+  outputDir: string
+  sessionDir: string
+  quality: string
+  threads: number
+  isDownloading: boolean
+  onSelectDirectory: () => void
+  onSelectSessionDirectory: () => void
+  onQualityChange: (v: string) => void
+  onThreadsChange: (v: string) => void
+}) {
+  return (
+    <div className="bg-slate-800/80 backdrop-blur rounded-2xl p-4 shadow-xl border border-slate-700">
+      <div className="flex items-center gap-4 flex-wrap">
+        {/* Thư mục lưu video */}
+        <div className="flex-1 min-w-[250px]">
+          <label className="text-xs text-slate-400 mb-1 block">Thư mục lưu Video</label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={outputDir}
+              placeholder="Chọn thư mục..."
+              className="flex-1 bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-sm
+                         focus:outline-none focus:ring-2 focus:ring-cyan-500 placeholder-slate-500"
+              readOnly
+            />
+            <button
+              onClick={onSelectDirectory}
+              disabled={isDownloading}
+              className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 active:scale-95
+                         disabled:bg-slate-600 disabled:cursor-not-allowed rounded-lg transition-all"
+              title="Chọn thư mục lưu video"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Thư mục lưu Session */}
+        <div className="flex-1 min-w-[250px]">
+          <label className="text-xs text-slate-400 mb-1 block">Thư mục lưu File Session</label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={sessionDir}
+              placeholder="Chọn nơi lưu file Session..."
+              className="flex-1 bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-sm
+                         focus:outline-none focus:ring-2 focus:ring-amber-500 placeholder-slate-500"
+              readOnly
+            />
+            <button
+              onClick={onSelectSessionDirectory}
+              disabled={isDownloading}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-500 active:scale-95
+                         disabled:bg-slate-600 disabled:cursor-not-allowed rounded-lg transition-all"
+              title="Chọn thư mục lưu file Session"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div className="w-32">
+          <label className="text-xs text-slate-400 mb-1 block">Chất lượng</label>
+          <select
+            value={quality}
+            onChange={(e) => onQualityChange(e.target.value)}
+            disabled={isDownloading}
+            className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-sm
+                       focus:outline-none focus:ring-2 focus:ring-cyan-500 disabled:opacity-50 cursor-pointer"
+          >
+            <option value="best">Tốt nhất</option>
+            <option value="1080p">1080p</option>
+            <option value="720p">720p</option>
+            <option value="480p">480p</option>
+          </select>
+        </div>
+
+        <div className="w-32">
+          <label className="text-xs text-slate-400 mb-1 block">Luồng tải</label>
+          <select
+            value={threads}
+            onChange={(e) => onThreadsChange(e.target.value)}
+            disabled={isDownloading}
+            className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-sm
+                       focus:outline-none focus:ring-2 focus:ring-cyan-500 disabled:opacity-50 cursor-pointer"
+          >
+            <option value={1}>1 luồng</option>
+            <option value={2}>2 luồng</option>
+            <option value={3}>3 luồng</option>
+            <option value={5}>5 luồng</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ImportButtons({
+  isDownloading,
+  completedCount,
+  pendingCount,
+  downloadsLength,
+  onImportLink,
+  onImportProgress,
+  onClearCompleted,
+  onClearPending,
+  onClearAll,
+  onImportSession
+}: {
+  isDownloading: boolean
+  completedCount: number
+  pendingCount: number
+  downloadsLength: number
+  onImportLink: () => void
+  onImportProgress: () => void
+  onClearCompleted: () => void
+  onClearPending: () => void
+  onClearAll: () => void
+  onImportSession: () => void
+}) {
+  return (
+    <div className="flex gap-3 flex-wrap">
+      <button
+        onClick={onImportLink}
+        disabled={isDownloading}
+        className="px-4 py-2.5 bg-emerald-600/80 hover:bg-emerald-500 active:scale-95
+                   disabled:bg-slate-600 disabled:cursor-not-allowed rounded-xl font-medium transition-all"
+      >
+        Import Link
+      </button>
+      <button
+        onClick={onImportProgress}
+        disabled={isDownloading}
+        className="px-4 py-2.5 bg-blue-600/80 hover:bg-blue-500 active:scale-95
+                   disabled:bg-slate-600 disabled:cursor-not-allowed rounded-xl font-medium transition-all"
+      >
+        Import Progress
+      </button>
+      <button
+        onClick={onImportSession}
+        disabled={isDownloading}
+        className="px-4 py-2.5 bg-amber-600/80 hover:bg-amber-500 active:scale-95
+                   disabled:bg-slate-600 disabled:cursor-not-allowed rounded-xl font-medium transition-all"
+      >
+        Nhập phiên tải
+      </button>
+      <button
+        onClick={onClearPending}
+        disabled={pendingCount === 0}
+        className="px-4 py-2.5 bg-yellow-600/80 hover:bg-yellow-500 active:scale-95
+                   disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed rounded-xl font-medium"
+      >
+        Xóa chờ ({pendingCount})
+      </button>
+      <button
+        onClick={onClearCompleted}
+        disabled={completedCount === 0}
+        className="px-4 py-2.5 bg-slate-600/80 hover:bg-slate-500 active:scale-95
+                   disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed rounded-xl font-medium"
+      >
+        Xóa xong ({completedCount})
+      </button>
+      <button
+        onClick={onClearAll}
+        disabled={downloadsLength === 0}
+        className="px-4 py-2.5 bg-red-600/80 hover:bg-red-500 active:scale-95
+                   disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed rounded-xl font-medium"
+      >
+        Xóa tất cả
+      </button>
+    </div>
+  )
+}
+
+function ChannelSection({
+  channels,
+  channelsExpanded,
+  isDownloading,
+  isScanningChannel,
+  isChannelCycling,
+  cycleCurrentChannelIndex,
+  cycleChannelListLength,
+  cycleStatus,
+  cycleCompletedVideos,
+  cycleTotalVideos,
+  hasScannedVideos,
+  scannedVideos,
+  onChannelsChange,
+  onRemoveChannel,
+  onClearAllChannels,
+  onStopCycle,
+  onToggleExpand,
+  onScanChannel,
+  onStartScannedDownload,
+  onSessionClick,
+  pausedSession,
+  currentSession
+}: {
+  channels: string[]
+  channelsExpanded: boolean
+  isDownloading: boolean
+  isScanningChannel: boolean
+  isChannelCycling: boolean
+  cycleCurrentChannelIndex: number
+  cycleChannelListLength: number
+  cycleStatus: string
+  cycleCompletedVideos: number
+  cycleTotalVideos: number
+  hasScannedVideos: boolean
+  scannedVideos: any[]
+  onChannelsChange: (v: string[]) => void
+  onRemoveChannel: (idx: number) => void
+  onClearAllChannels: () => void
+  onStopCycle: () => void
+  onToggleExpand: () => void
+  onScanChannel: () => void
+  onStartScannedDownload: () => void
+  onSessionClick: () => void
+  pausedSession: { hasSession: boolean; pendingCount: number; totalCount: number }
+  currentSession: {
+    sessionID: string
+    sessionDir: string
+    totalChannels: number
+    currentIndex: number
+    isRunning: boolean
+    isCompleted: boolean
+    channels: any[]
+  } | null
+}) {
+  const pendingVideos = scannedVideos.filter(v => v.status === 'pending').length
+  const filledCount = channels.filter(c => c.trim()).length
+
+  return (
+    <div className="bg-slate-800/80 backdrop-blur rounded-2xl p-5 shadow-xl border border-slate-700">
+      <div className="flex items-center justify-between mb-3">
+        <label className="text-sm text-slate-300 flex items-center gap-2">
+          <svg className="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z" />
+          </svg>
+          Tải theo chu trình
+        </label>
+        <div className="flex items-center gap-3">
+          {/* Nút Phiên - Kích hoạt phiên gần nhất */}
+          {pausedSession.hasSession && (
+            <button
+              onClick={onSessionClick}
+              disabled={isDownloading}
+              className="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 active:scale-95
+                         disabled:bg-slate-600 disabled:cursor-not-allowed rounded-lg text-sm font-medium transition-all flex items-center gap-2"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              Phiên ({pausedSession.pendingCount}/{pausedSession.totalCount})
+            </button>
+          )}
+          {isChannelCycling && (
+            <span className="text-xs px-3 py-1 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
+              Kênh {cycleCurrentChannelIndex + 1}/{cycleChannelListLength}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Session Info */}
+      {currentSession && (
+        <div className="mb-3 p-3 bg-cyan-500/10 rounded-xl border border-cyan-500/30">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-sm text-cyan-300 font-medium flex items-center gap-2">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                Phiên: {currentSession.sessionID}
+              </p>
+              <p className="text-xs text-slate-400 mt-1">
+                {currentSession.totalChannels} kênh | Đang ở kênh {currentSession.currentIndex + 1}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {/* Nút Tiếp tục - luôn hiện khi có session */}
+              <button
+                onClick={onSessionClick}
+                disabled={isDownloading || isScanningChannel}
+                className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 active:scale-95
+                           disabled:bg-slate-600 disabled:cursor-not-allowed rounded-lg text-xs font-medium transition-all"
+              >
+                <svg className="w-4 h-4 inline mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                </svg>
+                Tiếp tục
+              </button>
+              {currentSession.isCompleted ? (
+                <span className="px-2 py-1 text-xs rounded-full bg-green-500/20 text-green-300">Hoàn thành</span>
+              ) : currentSession.isRunning ? (
+                <span className="px-2 py-1 text-xs rounded-full bg-blue-500/20 text-blue-300">Đang chạy</span>
+              ) : (
+                <span className="px-2 py-1 text-xs rounded-full bg-slate-600/50 text-slate-400">Tạm dừng</span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cycle status */}
+      {(isChannelCycling || isScanningChannel) && (
+        <div className="mb-3 p-3 bg-purple-500/10 rounded-xl border border-purple-500/30">
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-purple-300 flex items-center gap-2">
+              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              </svg>
+              {cycleStatus || 'Đang xử lý...'}
+            </p>
+            <button
+              onClick={onStopCycle}
+              className="px-3 py-1 bg-red-600 hover:bg-red-500 rounded-lg text-xs font-medium transition-all"
+            >
+              Dừng tải
+            </button>
+          </div>
+          {isChannelCycling && (
+            <p className="text-xs text-slate-400 mt-1">
+              {cycleCompletedVideos}/{cycleTotalVideos} video đã tải
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Scan result status */}
+      {hasScannedVideos && !isScanningChannel && (
+        <div className="mb-3 p-3 bg-green-500/10 rounded-xl border border-green-500/30">
+          <p className="text-sm text-green-300 flex items-center gap-2">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+            {cycleStatus || `Đã quét xong: ${scannedVideos.length} video`}
+          </p>
+          <p className="text-xs text-slate-400 mt-1">Nhấn nút "Tải" để bắt đầu tải</p>
+        </div>
+      )}
+
+      {/* Collapsible channel table */}
+      <div className="mb-3">
+        <div
+          className="flex items-center justify-between cursor-pointer hover:bg-slate-700/30 rounded-lg px-3 py-2 transition-all"
+          onClick={onToggleExpand}
+        >
+          <div className="flex items-center gap-2">
+            <svg className={`w-4 h-4 text-purple-400 transition-transform ${channelsExpanded ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+            </svg>
+            <span className="text-sm text-slate-300">Danh sách kênh (100)</span>
+            <span className="text-xs text-slate-500">- {filledCount} đã nhập</span>
+          </div>
+          <span className="text-xs text-slate-500">{channelsExpanded ? 'Thu gọn' : 'Mở rộng'}</span>
+        </div>
+
+        {channelsExpanded && (
+          <div className="mt-2 max-h-[300px] overflow-y-auto border border-slate-600 rounded-lg">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-700/50 sticky top-0">
+                <tr>
+                  <th className="px-2 py-1.5 text-left text-slate-400 font-medium w-12">#</th>
+                  <th className="px-2 py-1.5 text-left text-slate-400 font-medium">Link kênh</th>
+                </tr>
+              </thead>
+              <tbody>
+                {channels.map((url, idx) => (
+                  <tr key={idx} className={idx % 2 === 0 ? 'bg-slate-800/30' : ''}>
+                    <td className="px-2 py-1.5 text-slate-500 text-xs">{idx + 1}</td>
+                    <td className="px-2 py-1.5">
+                      <input
+                        type="text"
+                        value={url}
+                        onChange={(e) => {
+                          const newChannels = [...channels]
+                          newChannels[idx] = e.target.value
+                          onChannelsChange(newChannels)
+                        }}
+                        disabled={isDownloading || isScanningChannel}
+                        placeholder={`Link kênh ${idx + 1}...`}
+                        className="w-full bg-transparent border-none outline-none text-slate-200 placeholder-slate-600 text-sm disabled:opacity-50"
+                      />
+                    </td>
+                    <td className="px-2 py-1.5 w-10">
+                      <button
+                        onClick={() => onRemoveChannel(idx)}
+                        disabled={isDownloading || isScanningChannel}
+                        className="p-1 hover:bg-red-500/30 rounded disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                        title="Xóa kênh"
+                      >
+                        <svg className="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {channels.length >= 2 && (
+                  <tr>
+                    <td colSpan={3} className="px-2 py-1.5">
+                      <button
+                        onClick={onClearAllChannels}
+                        disabled={isDownloading || isScanningChannel}
+                        className="text-xs text-red-400 hover:text-red-300 hover:underline disabled:opacity-30 disabled:cursor-not-allowed"
+                      >
+                        Xóa tất cả {channels.length} kênh
+                      </button>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <p className="text-xs text-slate-500 mt-2">
+          Nhấn <kbd className="px-1.5 py-0.5 bg-slate-700 rounded text-purple-400">Ctrl</kbd> + <kbd className="px-1.5 py-0.5 bg-slate-700 rounded text-purple-400">Enter</kbd> hoặc nút "Quét" để quét kênh.
+        </p>
+      </div>
+
+      {/* Scan and Download buttons */}
+      <div className="flex gap-3 flex-wrap">
+        <button
+          onClick={onScanChannel}
+          disabled={isDownloading || isScanningChannel}
+          className="px-6 py-2 bg-purple-600 hover:bg-purple-500 active:scale-95
+                     disabled:bg-slate-600 disabled:cursor-not-allowed rounded-xl font-medium transition-all flex items-center gap-2"
+        >
+          {isScanningChannel ? (
+            <>
+              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              </svg>
+              Đang quét...
+            </>
+          ) : (
+            <>
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+              Quét
+            </>
+          )}
+        </button>
+
+        {hasScannedVideos && !isDownloading && (
+          <button
+            onClick={onStartScannedDownload}
+            className="px-6 py-2 bg-green-600 hover:bg-green-500 active:scale-95 rounded-xl font-medium transition-all flex items-center gap-2"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+            Tải ({pendingVideos})
+          </button>
+        )}
+
+        {isScanningChannel && (
+          <span className="flex items-center gap-2 text-sm text-purple-300">
+            <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+            </svg>
+            Đang quét video trong kênh...
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function QuickAddSection({
+  isDownloading,
+  onAddUrls
+}: {
+  isDownloading: boolean
+  onAddUrls: (text: string) => void
+}) {
+  return (
+    <div className="bg-slate-800/80 backdrop-blur rounded-2xl p-5 shadow-xl border border-slate-700">
+      <label className="text-sm text-slate-300 mb-2 block flex items-center gap-2">
+        <svg className="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+        </svg>
+        Thêm link nhanh (mỗi dòng một link)
+      </label>
+      <textarea
+        id="quick-add"
+        placeholder="https://www.youtube.com/watch?v=...&#10;https://www.tiktok.com/@user/video/...&#10;https://www.facebook.com/..."
+        disabled={isDownloading}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault()
+            const textarea = e.target as HTMLTextAreaElement
+            if (textarea?.value.trim()) {
+              onAddUrls(textarea.value)
+              textarea.value = ''
+            }
+          }
+        }}
+        className="w-full h-28 bg-slate-700/50 border border-slate-600 rounded-xl px-4 py-3 text-sm
+                   focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-transparent
+                   placeholder-slate-500 resize-none disabled:opacity-50 transition-all"
+      />
+      <div className="flex justify-between items-center mt-3">
+        <span className="text-xs text-slate-500">Hỗ trợ: YouTube, TikTok, Facebook, Instagram, X, Vimeo</span>
+        <button
+          onClick={() => {
+            const textarea = document.getElementById('quick-add') as HTMLTextAreaElement
+            if (textarea?.value) {
+              onAddUrls(textarea.value)
+              textarea.value = ''
+            }
+          }}
+          disabled={isDownloading}
+          className="px-5 py-2 bg-blue-600 hover:bg-blue-500 active:scale-95
+                     disabled:bg-slate-600 disabled:cursor-not-allowed rounded-lg font-medium transition-all"
+        >
+          + Thêm vào danh sách
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ChannelFilterDropdown({
+  channelFilter,
+  uniqueChannelIndices,
+  scannedVideos,
+  onChannelFilterChange
+}: {
+  channelFilter: number | null
+  uniqueChannelIndices: number[]
+  scannedVideos: any[]
+  onChannelFilterChange: (v: number | null) => void
+}) {
+  return (
+    <div className="relative">
+      <button
+        onClick={() => {
+          const menu = document.getElementById('channel-filter-menu')
+          if (menu) menu.classList.toggle('hidden')
+        }}
+        className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700/50 hover:bg-slate-600/50 rounded-lg text-sm text-slate-300 transition-all"
+      >
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+        </svg>
+        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      <div
+        id="channel-filter-menu"
+        className="hidden absolute top-full left-0 mt-1 w-48 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50 max-h-[300px] overflow-y-auto"
+      >
+        <button
+          onClick={() => {
+            onChannelFilterChange(null)
+            document.getElementById('channel-filter-menu')?.classList.add('hidden')
+          }}
+          className={`w-full px-4 py-2 text-left text-sm hover:bg-slate-700/50 transition-all ${
+            channelFilter === null ? 'text-cyan-400 bg-cyan-500/10' : 'text-slate-300'
+          }`}
+        >
+          Tất cả ({scannedVideos.length})
+        </button>
+        {uniqueChannelIndices.map(chIdx => {
+          const count = scannedVideos.filter(v => v.channelIndex === chIdx).length
+          return (
+            <button
+              key={chIdx}
+              onClick={() => {
+                onChannelFilterChange(chIdx)
+                document.getElementById('channel-filter-menu')?.classList.add('hidden')
+              }}
+              className={`w-full px-4 py-2 text-left text-sm hover:bg-slate-700/50 transition-all ${
+                channelFilter === chIdx ? 'text-cyan-400 bg-cyan-500/10' : 'text-slate-300'
+              }`}
+            >
+              Kênh {chIdx} ({count})
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// Status Filter Dropdown Component
+function StatusFilterDropdown({
+  statusFilter,
+  statusCounts,
+  onStatusFilterChange
+}: {
+  statusFilter: 'all' | 'pending' | 'completed' | 'error'
+  statusCounts: { all: number; pending: number; completed: number; error: number }
+  onStatusFilterChange: (v: 'all' | 'pending' | 'completed' | 'error') => void
+}) {
+  const filterOptions = [
+    { key: 'all', label: 'Tất cả', count: statusCounts.all, color: 'text-slate-300', bgColor: 'bg-slate-600' },
+    { key: 'pending', label: 'Chờ', count: statusCounts.pending, color: 'text-slate-400', bgColor: 'bg-slate-500' },
+    { key: 'completed', label: 'Thành công', count: statusCounts.completed, color: 'text-green-400', bgColor: 'bg-green-500' },
+    { key: 'error', label: 'Lỗi', count: statusCounts.error, color: 'text-red-400', bgColor: 'bg-red-500' }
+  ]
+
+  return (
+    <div className="relative">
+      <button
+        onClick={() => {
+          const menu = document.getElementById('status-filter-menu')
+          if (menu) menu.classList.toggle('hidden')
+        }}
+        className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700/50 hover:bg-slate-600/50 rounded-lg text-sm text-slate-300 transition-all"
+      >
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+        </svg>
+        <span className="font-medium">{filterOptions.find(o => o.key === statusFilter)?.label}</span>
+        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      <div
+        id="status-filter-menu"
+        className="hidden absolute top-full right-0 mt-1 w-40 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50"
+      >
+        {filterOptions.map(opt => (
+          <button
+            key={opt.key}
+            onClick={() => {
+              onStatusFilterChange(opt.key as any)
+              document.getElementById('status-filter-menu')?.classList.add('hidden')
+            }}
+            className={`w-full px-4 py-2 text-left text-sm hover:bg-slate-700/50 transition-all flex items-center justify-between ${
+              statusFilter === opt.key ? `${opt.color} bg-slate-700/30` : 'text-slate-300'
+            }`}
+          >
+            <span>{opt.label}</span>
+            <span className={`w-5 h-5 rounded-full ${opt.bgColor} text-white text-xs flex items-center justify-center`}>
+              {opt.count}
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function VideoItem({
+  item,
+  index,
+  isDownloading,
+  downloadsLength,
+  onRemove,
+  onMoveUp,
+  onMoveDown,
+  isSelected,
+  onToggleSelect
+}: {
+  item: any
+  index: number
+  isDownloading: boolean
+  downloadsLength: number
+  onRemove: () => void
+  onMoveUp: () => void
+  onMoveDown: () => void
+  isSelected?: boolean
+  onToggleSelect?: () => void
+}) {
+  const getPlatformColor = (platform: string) => {
+    switch (platform) {
+      case 'YouTube': return 'bg-red-500'
+      case 'TikTok': return 'bg-pink-500'
+      case 'Facebook': return 'bg-blue-600'
+      case 'Instagram': return 'bg-gradient-to-r from-purple-500 to-pink-500'
+      case 'X/Twitter': return 'bg-gray-800'
+      case 'Vimeo': return 'bg-cyan-500'
+      default: return 'bg-slate-500'
+    }
+  }
+
+  const getStatusText = (status: string, progress: number) => {
+    switch (status) {
+      case 'pending': return 'Chờ xử lý'
+      case 'downloading': return `${progress}%`
+      case 'completed': return 'Hoàn thành'
+      case 'error': return 'Lỗi'
+      case 'stopped': return 'Đã dừng'
+      default: return ''
+    }
+  }
+
+  const getStatusColor = (status: string) => {
+    switch (status) {
+      case 'pending': return 'text-slate-500'
+      case 'downloading': return 'text-blue-400 font-medium'
+      case 'completed': return 'text-green-400'
+      case 'error': return 'text-red-400'
+      case 'stopped': return 'text-yellow-400'
+      default: return 'text-slate-500'
+    }
+  }
+
+  const getBgColor = (status: string) => {
+    switch (status) {
+      case 'downloading': return 'bg-blue-500/5 animate-pulse'
+      case 'completed': return 'bg-green-500/5'
+      case 'error': return 'bg-red-500/5'
+      default: return ''
+    }
+  }
+
+  const showRetryCheckbox = ['completed', 'error', 'stopped'].includes(item.status)
+
+  return (
+    <div
+      className={`px-6 py-3 flex items-center gap-4 hover:bg-slate-700/30 transition-all duration-200 ${getBgColor(item.status)}`}
+    >
+      {showRetryCheckbox && (
+        <input
+          type="checkbox"
+          checked={isSelected || false}
+          onChange={onToggleSelect}
+          className="w-5 h-5 rounded border-slate-500 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-0 bg-slate-700 cursor-pointer flex-shrink-0"
+        />
+      )}
+      
+      {!showRetryCheckbox && (
+        <div className="w-5 h-5 flex-shrink-0" />
+      )}
+
+      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-sm font-bold text-white flex-shrink-0 shadow-lg">
+        {index + 1}
+      </div>
+
+      {item.channelIndex && (
+        <div className="px-2 py-0.5 rounded text-xs font-medium bg-purple-500/20 text-purple-300 flex-shrink-0">
+          K{item.channelIndex}
+        </div>
+      )}
+
+      <div className={`w-3 h-3 rounded-full ${getPlatformColor(item.platform)} flex-shrink-0 shadow-md`} />
+
+      <div className="flex-1 min-w-0">
+        <p className="text-sm truncate font-medium" title={item.url}>
+          {item.url}
+        </p>
+        <div className="flex items-center gap-2 mt-0.5">
+          <span className="text-xs px-2 py-0.5 rounded-full bg-slate-700 text-slate-400">{item.platform}</span>
+          <span className={`text-xs ${getStatusColor(item.status)}`}>{getStatusText(item.status, item.progress)}</span>
+        </div>
+      </div>
+
+      <div className="w-36 flex-shrink-0">
+        <div className="h-2 bg-slate-700 rounded-full overflow-hidden shadow-inner">
+          <div
+            className={`h-full transition-all duration-300 ease-out rounded-full ${
+              item.status === 'completed' ? 'bg-gradient-to-r from-green-400 to-emerald-500' :
+              item.status === 'error' ? 'bg-red-500' :
+              item.status === 'downloading' ? 'bg-gradient-to-r from-cyan-500 via-blue-500 to-purple-500 animate-pulse' :
+              item.status === 'stopped' ? 'bg-yellow-500' :
+              'bg-slate-600'
+            }`}
+            style={{ width: `${item.progress}%` }}
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1 flex-shrink-0">
+        <button onClick={onMoveUp} disabled={index === 0 || isDownloading}
+          className="p-1.5 hover:bg-slate-600 rounded-lg disabled:opacity-30 disabled:cursor-not-allowed transition-all active:scale-90"
+          title="Lên">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
+          </svg>
+        </button>
+        <button onClick={onMoveDown} disabled={index === downloadsLength - 1 || isDownloading}
+          className="p-1.5 hover:bg-slate-600 rounded-lg disabled:opacity-30 disabled:cursor-not-allowed transition-all active:scale-90"
+          title="Xuống">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+          </svg>
+        </button>
+        <button onClick={onRemove} disabled={isDownloading}
+          className="p-1.5 hover:bg-red-500/30 rounded-lg disabled:opacity-30 disabled:cursor-not-allowed transition-all active:scale-90"
+          title="Xóa">
+          <svg className="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function VideoListSection({
+  videoList,
+  filteredList,
+  hasScannedVideos,
+  channelFilter,
+  uniqueChannelIndices,
+  statusFilter,
+  statusCounts,
+  isDownloading,
+  downloadsLength,
+  pendingCount,
+  downloadingCount,
+  completedCount,
+  errorCount,
+  selectedForRetry,
+  selectAllCompleted,
+  onChannelFilterChange,
+  onStatusFilterChange,
+  onRemoveItem,
+  onMoveUp,
+  onMoveDown,
+  onToggleSelectItem,
+  onSelectAllCompleted,
+  onRetrySelected,
+  onClearSelection
+}: {
+  videoList: any[]
+  filteredList: any[]
+  hasScannedVideos: boolean
+  channelFilter: number | null
+  uniqueChannelIndices: number[]
+  statusFilter: 'all' | 'pending' | 'completed' | 'error'
+  statusCounts: { all: number; pending: number; completed: number; error: number }
+  isDownloading: boolean
+  downloadsLength: number
+  pendingCount: number
+  downloadingCount: number
+  completedCount: number
+  errorCount: number
+  selectedForRetry: Set<number>
+  selectAllCompleted: boolean
+  onChannelFilterChange: (v: number | null) => void
+  onStatusFilterChange: (v: 'all' | 'pending' | 'completed' | 'error') => void
+  onRemoveItem: (id: number) => void
+  onMoveUp: (index: number) => void
+  onMoveDown: (index: number) => void
+  onToggleSelectItem: (id: number) => void
+  onSelectAllCompleted: (checked: boolean) => void
+  onRetrySelected: () => void
+  onClearSelection: () => void
+}) {
+  const retryableCount = filteredList.filter(v => ['completed', 'error', 'stopped'].includes(v.status)).length
+
+  return (
+    <div className="bg-slate-800/80 backdrop-blur rounded-2xl shadow-xl border border-slate-700 overflow-hidden">
+      <div className="px-6 py-4 border-b border-slate-700 flex items-center justify-between bg-slate-800/50">
+        <div className="flex items-center gap-3">
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <svg className="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" />
+            </svg>
+            Danh sách Video ({videoList.length})
+            {hasScannedVideos && (
+              <span className="text-xs px-2 py-0.5 bg-purple-500/20 text-purple-300 rounded-full">Đã quét</span>
+            )}
+          </h2>
+
+          {hasScannedVideos && (
+            <ChannelFilterDropdown
+              channelFilter={channelFilter}
+              uniqueChannelIndices={uniqueChannelIndices}
+              scannedVideos={videoList}
+              onChannelFilterChange={onChannelFilterChange}
+            />
+          )}
+
+          {/* Status Filter - hiển thị khi có video (cả scan và import) */}
+          <StatusFilterDropdown
+            statusFilter={statusFilter}
+            statusCounts={statusCounts}
+            onStatusFilterChange={onStatusFilterChange}
+          />
+        </div>
+
+        <div className="flex items-center gap-4">
+          {/* Select All section - luôn hiển thị khi có video đang hiển thị */}
+          {filteredList.length > 0 && (
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={selectedForRetry.size === filteredList.filter(v => v.status !== 'downloading').length}
+                onChange={(e) => {
+                  onSelectAllCompleted(e.target.checked)
+                }}
+                className="w-4 h-4 rounded border-slate-500 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-0 bg-slate-700 cursor-pointer"
+                title="Chọn tất cả video đang hiển thị"
+              />
+              <span className="text-xs text-slate-400">
+                Chọn tất cả ({filteredList.filter(v => v.status !== 'downloading').length})
+              </span>
+            </div>
+          )}
+
+          {/* Retry selected button - hiện khi có video được chọn */}
+          {selectedForRetry.size > 0 && (
+            <>
+              <button
+                onClick={onRetrySelected}
+                className="px-3 py-1 bg-orange-500 hover:bg-orange-400 text-white text-xs font-medium rounded-lg transition-all flex items-center gap-1"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                Tải lại ({selectedForRetry.size})
+              </button>
+              <button
+                onClick={onClearSelection}
+                className="px-3 py-1 bg-slate-600 hover:bg-slate-500 text-white text-xs font-medium rounded-lg transition-all"
+              >
+                Bỏ chọn
+              </button>
+            </>
+          )}
+
+          <div className="flex gap-4 text-sm">
+            {pendingCount > 0 && (
+              <span className="flex items-center gap-1 text-slate-400">
+                <span className="w-2 h-2 rounded-full bg-slate-500"></span>
+                Chờ: {pendingCount}
+              </span>
+            )}
+            {downloadingCount > 0 && (
+              <span className="flex items-center gap-1 text-blue-400">
+                <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+                Đang tải: {downloadingCount}
+              </span>
+            )}
+            {completedCount > 0 && (
+              <span className="flex items-center gap-1 text-green-400">
+                <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+                </svg>
+                {completedCount}
+              </span>
+            )}
+            {errorCount > 0 && (
+              <span className="flex items-center gap-1 text-red-400">
+                <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+                </svg>
+                Lỗi: {errorCount}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="max-h-[400px] overflow-y-auto">
+        {filteredList.length === 0 ? (
+          <div className="py-16 text-center text-slate-500">
+            <svg className="w-16 h-16 mx-auto mb-4 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z" />
+            </svg>
+            <p className="text-lg">Không có video nào</p>
+            <p className="text-sm mt-1">{channelFilter !== null ? 'Kênh này không có video' : 'Quét kênh để hiện video'}</p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-700/50">
+            {filteredList.map((item, index) => (
+              <VideoItem
+                key={item.id}
+                item={item}
+                index={index}
+                isDownloading={isDownloading}
+                downloadsLength={downloadsLength}
+                onRemove={() => onRemoveItem(item.id)}
+                onMoveUp={() => onMoveUp(index)}
+                onMoveDown={() => onMoveDown(index)}
+                isSelected={selectedForRetry.has(item.id)}
+                onToggleSelect={() => onToggleSelectItem(item.id)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Action bar at bottom */}
+      <div className="px-6 py-4 border-t border-slate-700 bg-slate-800/50 flex items-center justify-between">
+        <div className="text-sm text-slate-400">
+          {videoList.length} video | {completedCount} hoàn thành | {errorCount} lỗi
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ActionButtons({
+  pendingCount,
+  isDownloading,
+  onClearPending,
+  onStartDownload,
+  onStopAll
+}: {
+  pendingCount: number
+  isDownloading: boolean
+  onClearPending: () => void
+  onStartDownload: () => void
+  onStopAll: () => void
+}) {
+  return (
+    <div className="flex gap-3">
+      {isDownloading ? (
+        <>
+          <button
+            onClick={onStopAll}
+            className="flex-1 py-4 rounded-2xl font-bold transition-all flex items-center justify-center gap-2
+                       bg-red-600 hover:bg-red-500 active:scale-[0.98] shadow-lg cursor-pointer"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
+            </svg>
+            Dừng tải
+          </button>
+          <button
+            onClick={onClearPending}
+            disabled={pendingCount === 0}
+            className={`px-6 py-4 rounded-2xl font-medium transition-all ${
+              pendingCount === 0
+                ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
+                : 'bg-yellow-600/80 hover:bg-yellow-500 active:scale-[0.98] cursor-pointer'
+            }`}
+          >
+            Xóa chờ
+          </button>
+        </>
+      ) : (
+        <>
+          <button
+            onClick={onStartDownload}
+            disabled={pendingCount === 0}
+            className={`flex-1 py-4 rounded-2xl font-bold transition-all flex items-center justify-center gap-2 ${
+              pendingCount === 0
+                ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
+                : 'bg-green-600 hover:bg-green-500 active:scale-[0.98] shadow-lg cursor-pointer'
+            }`}
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+            Tải ({pendingCount})
+          </button>
+          <button
+            onClick={onClearPending}
+            disabled={pendingCount === 0}
+            className={`px-6 py-4 rounded-2xl font-medium transition-all ${
+              pendingCount === 0
+                ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
+                : 'bg-yellow-600/80 hover:bg-yellow-500 active:scale-[0.98] cursor-pointer'
+            }`}
+          >
+            Xóa chờ
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+
+function LibraryTab({ outputDir }: { outputDir: string }) {
+  return (
+    <div className="bg-slate-800/80 backdrop-blur rounded-2xl shadow-xl border border-slate-700 overflow-hidden">
+      <div className="px-6 py-4 border-b border-slate-700 flex items-center justify-between bg-slate-800/50">
+        <h2 className="text-lg font-semibold flex items-center gap-2">
+          <svg className="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+          </svg>
+          Thư Viện Video
+        </h2>
+        <button
+          onClick={() => outputDir && window.open(`file://${outputDir}`)}
+          disabled={!outputDir}
+          className="px-4 py-2 bg-slate-700 hover:bg-slate-600 active:scale-95
+                     disabled:bg-slate-800 disabled:text-slate-500 rounded-lg font-medium transition-all flex items-center gap-2"
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+          </svg>
+          Mở thư mục
+        </button>
+      </div>
+
+      <div className="p-6 text-center text-slate-500">
+        <svg className="w-20 h-20 mx-auto mb-4 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+        </svg>
+        <p className="text-xl font-medium">Thư viện trống</p>
+        <p className="text-sm mt-2">Video đã tải sẽ xuất hiện ở đây</p>
+        {outputDir && (
+          <p className="text-xs mt-4 text-slate-600">Thư mục: {outputDir}</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export default App

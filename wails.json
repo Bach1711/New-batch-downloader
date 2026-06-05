@@ -1,0 +1,27 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "MASYS video downloader",
+  "outputfilename": "MASYS Video Downloader",
+  "icon": "build/appicon.png",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "",
+    "email": ""
+  },
+  "version": "1.0.0",
+  "nsis": {
+    "displayLanguageSelector": true,
+    "installerIcon": "build/appicon.ico",
+    "headerImage": "build/header.bmp",
+    "runAfterInstall": false
+  },
+  "bundle": {
+    "assets": {
+      "yt-dlp.exe": "build/bin/yt-dlp.exe",
+      "ffmpeg.exe": "build/bin/ffmpeg.exe"
+    }
+  }
+}
