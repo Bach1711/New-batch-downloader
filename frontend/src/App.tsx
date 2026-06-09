@@ -15,6 +15,9 @@ interface DownloadItem {
   channelUrl?: string
   // For retry selection
   selected?: boolean
+  // View metadata
+  viewCount?: number
+  title?: string
 }
 
 interface LibraryItem {
@@ -43,6 +46,7 @@ function App() {
   const [hasScannedVideos, setHasScannedVideos] = useState(false)
   const [channelFilter, setChannelFilter] = useState<number | null>(null)
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'error'>('all')
+  const [viewFilter, setViewFilter] = useState<number | null>(null)
   const [isScanningChannel, setIsScanningChannel] = useState(false)
   const [isChannelCycling, setIsChannelCycling] = useState(false)
   const [cycleStatus, setCycleStatus] = useState('')
@@ -63,6 +67,12 @@ function App() {
     isCompleted: boolean
     channels: any[]
   } | null>(null)
+
+  // Update state
+  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'available' | 'downloading' | 'installing' | 'done' | 'error'>('idle')
+  const [updateInfo, setUpdateInfo] = useState<{current: string; latest: string} | null>(null)
+  const [updateProgress, setUpdateProgress] = useState({percent: 0, status: ''})
+  const [updateError, setUpdateError] = useState('')
 
   // Paused session state (for resume)
   const [pausedSession, setPausedSession] = useState<{
@@ -96,6 +106,13 @@ function App() {
   // Retry selection state
   const [selectedForRetry, setSelectedForRetry] = useState<Set<number>>(new Set())
   const [selectAllCompleted, setSelectAllCompleted] = useState(false)
+  const selectAllCompletedRef = useRef(false)
+  const [selectAllCompletedRender, setSelectAllCompletedRender] = useState(false)
+
+  useEffect(() => {
+    selectAllCompletedRef.current = selectAllCompleted
+    setSelectAllCompletedRender(selectAllCompleted)
+  }, [selectAllCompleted])
 
   useEffect(() => {
     EventsOn('download-progress', (data: any) => {
@@ -181,6 +198,13 @@ function App() {
 
     EventsOn('batch-download-completed', (data: any) => {
       // Silent, handled by cycle completion
+    })
+
+    EventsOn('update-progress', (data: any) => {
+      setUpdateProgress({percent: data.Percent, status: data.Status})
+      if (data.Percent === 100 && data.Status.includes('Hoan tat')) {
+        setUpdateStatus('done')
+      }
     })
   }, [])
 
@@ -648,9 +672,10 @@ function App() {
         setCycleStatus(`Đang quét kênh ${i + 1}/${totalChannels}: ${truncateUrl(channelUrl)}`)
 
         try {
-          const urls = await WailsApp.GetChannelVideos(channelUrl)
-          if (urls && urls.length > 0) {
-            const uniqueUrls = Array.from(new Set(urls))
+          const details = await WailsApp.GetChannelVideosWithDetails(channelUrl)
+          if (details && details.length > 0) {
+            const uniqueUrls = Array.from(new Set(details.map(d => d.url)))
+            const urlToMeta = new Map(details.map(d => [d.url, d]))
             allChannelVideosRef.current[channelUrl] = uniqueUrls
             successCount++
 
@@ -660,34 +685,43 @@ function App() {
                 const csvPath = await WailsApp.CreateChannelProgressCsv(channelUrl, outputDir, uniqueUrls)
                 if (csvPath) {
                   toast.info(`Đã lưu danh sách: progress.csv`)
-                  setCurrentProgressFile(csvPath) // CRITICAL: Save for later update
+                  setCurrentProgressFile(csvPath)
                 }
               } catch (txtErr) {
                 console.error('CreateChannelProgressCSV error:', txtErr)
               }
             }
 
-            const channelVideos: DownloadItem[] = uniqueUrls.map((url, idx) => ({
-              id: Date.now() + i * 10000 + idx,
-              url,
-              progress: 0,
-              status: 'pending' as const,
-              platform: getDomain(url),
-              channelIndex: i + 1,
-              channelUrl: channelUrl,
-              date: new Date().toISOString()
-            }))
+            const channelVideos: DownloadItem[] = uniqueUrls.map((url, idx) => {
+              const meta = urlToMeta.get(url)
+              return {
+                id: Date.now() + i * 10000 + idx,
+                url,
+                progress: 0,
+                status: 'pending' as const,
+                platform: getDomain(url),
+                channelIndex: i + 1,
+                channelUrl: channelUrl,
+                date: new Date().toISOString(),
+                viewCount: meta?.viewCount ?? 0,
+                title: meta?.title ?? '',
+              }
+            })
             allVideos = [...allVideos, ...channelVideos]
 
             // Cập nhật session với danh sách video đã quét
             try {
               // Thêm video vào session CSV (mỗi dòng = 1 video)
-              const videosToAdd = uniqueUrls.map((videoUrl: string) => ({
-                channelURL: channelUrl,
-                platform: getDomain(videoUrl),
-                username: getUsernameFromUrl(channelUrl),
-                videoURL: videoUrl
-              }))
+              const videosToAdd = uniqueUrls.map((videoUrl: string) => {
+                const meta = urlToMeta.get(videoUrl)
+                return {
+                  channelURL: channelUrl,
+                  platform: getDomain(videoUrl),
+                  username: getUsernameFromUrl(channelUrl),
+                  videoURL: videoUrl,
+                  viewCount: String(meta?.viewCount ?? 0)
+                }
+              })
               await WailsApp.AddVideosToSession(videosToAdd)
             } catch (e) {
               console.error('AddVideosToSession error:', e)
@@ -802,6 +836,47 @@ function App() {
     setChannelFilter(null)
 
     toast.info(`Bắt đầu tải ${channelIndices.length} kênh...`)
+    processNextChannelInCycle()
+  }
+
+  // Download filtered videos (by view count threshold ±30%)
+  const handleDownloadFiltered = (threshold: number) => {
+    if (!outputDir) {
+      toast.error('Vui lòng chọn thư mục lưu file trước')
+      return
+    }
+
+    const lower = threshold * 0.7
+    const upper = threshold * 1.3
+
+    const videosToDownload = scannedVideos.filter(v => {
+      if (v.viewCount === undefined || v.viewCount <= 0) return false
+      return v.viewCount >= lower && v.viewCount <= upper
+    })
+
+    if (videosToDownload.length === 0) {
+      toast.warning(`Không có video nào xấp xỉ ${threshold.toLocaleString()} view (±30%)`)
+      return
+    }
+
+    // Tạm thời replace scannedVideos để chỉ tải video đã lọc
+    const originalScannedVideos = scannedVideos
+    setScannedVideos(videosToDownload)
+    hasScannedVideosRef.current = true
+
+    setIsDownloading(true)
+    setIsChannelCycling(true)
+    stopCyclingRef.current = false
+    cycleChannelListRef.current = videosToDownload
+    setCycleChannelList(videosToDownload)
+    cycleCurrentChannelIndexRef.current = 0
+    setCycleCurrentChannelIndex(0)
+    setCycleTotalVideos(videosToDownload.length)
+    setCycleCompletedVideos(0)
+    setChannelFilter(null)
+    setViewFilter(null)
+
+    toast.info(`Bắt đầu tải ${videosToDownload.length} video xấp xỉ ${threshold.toLocaleString()} view...`)
     processNextChannelInCycle()
   }
 
@@ -1064,6 +1139,39 @@ function App() {
     
     if (totalCount > 0) {
       toast.info(`Đã xóa ${totalCount} video`)
+    }
+  }
+
+  // Update handlers
+  const handleCheckUpdate = async () => {
+    setUpdateStatus('checking')
+    setUpdateError('')
+    try {
+      const info = await WailsApp.CheckForUpdate()
+      setUpdateInfo({current: info.current, latest: info.latest})
+      if (info.hasUpdate) {
+        setUpdateStatus('available')
+      } else {
+        setUpdateStatus('idle')
+        toast.success('Bạn đang dùng phiên bản mới nhất')
+      }
+    } catch (e: any) {
+      setUpdateStatus('error')
+      setUpdateError(e?.message || 'Không thể kiểm tra cập nhật')
+      toast.error('Không thể kiểm tra cập nhật: ' + (e?.message || ''))
+    }
+  }
+
+  const handleDownloadUpdate = async () => {
+    setUpdateStatus('downloading')
+    setUpdateError('')
+    try {
+      await WailsApp.DownloadUpdate('')
+      setUpdateStatus('installing')
+    } catch (e: any) {
+      setUpdateStatus('error')
+      setUpdateError(e?.message || 'Cập nhật thất bại')
+      toast.error('Cập nhật thất bại: ' + (e?.message || ''))
     }
   }
 
@@ -1413,12 +1521,22 @@ function App() {
     let filtered = channelFilter !== null
       ? list.filter(v => v.channelIndex === channelFilter)
       : list
-    
+
     // Lọc theo status
     if (statusFilter !== 'all') {
       filtered = filtered.filter(v => v.status === statusFilter)
     }
-    
+
+    // Lọc theo view count (xấp xỉ ±30%)
+    if (viewFilter !== null && viewFilter > 0) {
+      const lower = viewFilter * 0.7
+      const upper = viewFilter * 1.3
+      filtered = filtered.filter(v => {
+        if (v.viewCount === undefined || v.viewCount <= 0) return false
+        return v.viewCount >= lower && v.viewCount <= upper
+      })
+    }
+
     return filtered
   }
 
@@ -1428,7 +1546,7 @@ function App() {
   useEffect(() => {
     setSelectAllCompleted(false)
     setSelectedForRetry(new Set())
-  }, [statusFilter, channelFilter])
+  }, [statusFilter, channelFilter, viewFilter])
 
   // Get unique channel indices for filter dropdown
   const getUniqueChannelIndices = () => {
@@ -1456,6 +1574,21 @@ function App() {
 
   const statusCounts = getStatusCounts()
   const uniqueChannelIndices = getUniqueChannelIndices()
+
+  const getViewCounts = () => {
+    const list = getVideoList()
+    const channelList = channelFilter !== null
+      ? list.filter(v => v.channelIndex === channelFilter)
+      : list
+
+    const hasView = channelList.filter(v => v.viewCount !== undefined && v.viewCount > 0).length
+
+    return {
+      all: channelList.length,
+      hasView
+    }
+  }
+  const viewCounts = getViewCounts()
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white">
@@ -1583,8 +1716,12 @@ function App() {
               errorCount={errorCount}
               selectedForRetry={selectedForRetry}
               selectAllCompleted={selectAllCompleted}
+              selectAllCompletedRef={selectAllCompletedRef}
               onChannelFilterChange={setChannelFilter}
               onStatusFilterChange={setStatusFilter}
+              onViewFilterChange={setViewFilter}
+              viewFilter={viewFilter}
+              viewCounts={viewCounts}
               onRemoveItem={handleRemoveItem}
               onMoveUp={handleMoveUp}
               onMoveDown={handleMoveDown}
@@ -1600,10 +1737,15 @@ function App() {
             {/* Action Buttons */}
             <ActionButtons
               pendingCount={pendingCount}
+              filteredPendingCount={filteredVideoList.filter(v => v.status === 'pending').length}
+              viewFilter={viewFilter}
+              filteredList={filteredVideoList}
+              hasScannedVideos={hasScannedVideos}
               isDownloading={isDownloading}
               onClearPending={handleClearPending}
               onStartDownload={handleStartDownload}
               onStopAll={handleStopAll}
+              onDownloadFiltered={handleDownloadFiltered}
             />
           </>
         ) : (
@@ -1611,8 +1753,79 @@ function App() {
         )}
 
         {/* Footer */}
-        <div className="text-center text-slate-500 text-sm py-4">
-          MASYS Video Downloader • Powered by yt-dlp
+        <div className="border-t border-slate-700 pt-4 mt-2">
+          {/* Update Panel */}
+          <div className="mb-4 p-4 bg-slate-800/60 rounded-xl">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div className="flex items-center gap-3">
+                <span className="text-slate-400 text-sm">
+                  Phiên bản: <span className="text-cyan-400 font-mono">v{updateInfo?.current || '...'}</span>
+                </span>
+                {updateInfo && updateInfo.latest && updateInfo.latest !== updateInfo.current && (
+                  <span className="text-xs bg-amber-500/20 text-amber-400 px-2 py-0.5 rounded-full">
+                    Mới: v{updateInfo.latest}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {updateStatus === 'idle' && (
+                  <button
+                    onClick={handleCheckUpdate}
+                    className="px-4 py-1.5 bg-slate-700 hover:bg-slate-600 text-sm rounded-lg transition-colors"
+                  >
+                    Kiểm tra cập nhật
+                  </button>
+                )}
+                {updateStatus === 'checking' && (
+                  <span className="text-sm text-cyan-400 flex items-center gap-2">
+                    <span className="animate-spin">&#9696;</span> Đang kiểm tra...
+                  </span>
+                )}
+                {updateStatus === 'available' && (
+                  <button
+                    onClick={handleDownloadUpdate}
+                    className="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-sm rounded-lg transition-colors font-medium"
+                  >
+                    Cập nhật ngay
+                  </button>
+                )}
+                {(updateStatus === 'downloading' || updateStatus === 'installing') && (
+                  <div className="flex items-center gap-3">
+                    <div className="w-32 h-2 bg-slate-700 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-cyan-500 transition-all"
+                        style={{width: `${updateProgress.percent}%`}}
+                      />
+                    </div>
+                    <span className="text-xs text-slate-400">{updateProgress.percent}%</span>
+                  </div>
+                )}
+                {updateStatus === 'done' && (
+                  <span className="text-sm text-green-400">Đã cập nhật! App sẽ khởi động lại.</span>
+                )}
+                {updateStatus === 'error' && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-red-400">{updateError}</span>
+                    <button
+                      onClick={handleCheckUpdate}
+                      className="text-xs text-slate-400 hover:text-white underline"
+                    >
+                      Thử lại
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+            {updateProgress.status && updateStatus !== 'idle' && updateStatus !== 'available' && (
+              <p className="text-xs text-slate-500 mt-2">{updateProgress.status}</p>
+            )}
+          </div>
+
+          {/* Footer */}
+          <div className="text-center text-slate-500 text-sm">
+            MASYS Video Downloader • Powered by yt-dlp
+          </div>
         </div>
       </div>
     </div>
@@ -2185,9 +2398,10 @@ function ChannelFilterDropdown({
         }}
         className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700/50 hover:bg-slate-600/50 rounded-lg text-sm text-slate-300 transition-all"
       >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+        <svg className="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
+        <span className="font-medium">Kênh</span>
         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
         </svg>
@@ -2256,10 +2470,10 @@ function StatusFilterDropdown({
         }}
         className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700/50 hover:bg-slate-600/50 rounded-lg text-sm text-slate-300 transition-all"
       >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+        <svg className="w-4 h-4 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
-        <span className="font-medium">{filterOptions.find(o => o.key === statusFilter)?.label}</span>
+        <span className="font-medium">Trạng thái</span>
         <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
         </svg>
@@ -2287,6 +2501,120 @@ function StatusFilterDropdown({
           </button>
         ))}
       </div>
+    </div>
+  )
+}
+
+function ViewFilterDropdown({
+  viewFilter,
+  viewCounts,
+  onViewFilterChange
+}: {
+  viewFilter: number | null
+  viewCounts: { all: number; hasView: number }
+  onViewFilterChange: (v: number | null) => void
+}) {
+  const [inputValue, setInputValue] = useState('')
+  const [isOpen, setIsOpen] = useState(false)
+
+  const handleApply = () => {
+    const num = parseInt(inputValue.replace(/,/g, ''), 10)
+    if (!isNaN(num) && num > 0) {
+      onViewFilterChange(num)
+      setIsOpen(false)
+    }
+  }
+
+  const handleClear = () => {
+    onViewFilterChange(null)
+    setInputValue('')
+    setIsOpen(false)
+  }
+
+  const formatLabel = (val: number) => {
+    return val.toLocaleString('vi-VN')
+  }
+
+  const getRangeLabel = (val: number) => {
+    const lower = Math.round(val * 0.7)
+    const upper = Math.round(val * 1.3)
+    return `${formatLabel(lower)} - ${formatLabel(upper)}`
+  }
+
+  return (
+    <div className="relative">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700/50 hover:bg-slate-600/50 rounded-lg text-sm text-slate-300 transition-all"
+        title="Lọc theo lượt xem"
+      >
+        <svg className="w-4 h-4 text-yellow-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+        </svg>
+        <span className="font-medium">Lượt xem</span>
+        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      {isOpen && (
+        <div className="absolute top-full left-0 mt-1 w-64 bg-slate-800 border border-slate-600 rounded-xl shadow-xl z-50 p-4">
+          <div className="text-sm text-slate-400 mb-3 leading-relaxed">
+            Nhập số lượt xem để lọc video xấp xỉ ±30%.
+            <br />
+            <span className="text-slate-500 text-xs">
+              Ví dụ: 50000 sẽ lọc video có lượt xem từ 35000 - 65000.
+            </span>
+          </div>
+
+          <div className="flex gap-2 mb-3">
+            <input
+              type="text"
+              value={inputValue}
+              onChange={e => {
+                const raw = e.target.value.replace(/[^0-9]/g, '')
+                setInputValue(raw ? parseInt(raw, 10).toLocaleString('vi-VN') : '')
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter') handleApply()
+              }}
+              placeholder="VD: 50000"
+              className="flex-1 px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+
+          {viewFilter !== null && (
+            <div className="text-xs text-cyan-400 mb-3 px-2 py-1.5 bg-cyan-500/10 rounded-lg">
+              Đang lọc: {getRangeLabel(viewFilter)} view ({viewCounts.hasView} video có dữ liệu)
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              onClick={handleApply}
+              disabled={!inputValue.replace(/,/g, '')}
+              className="flex-1 px-3 py-2 bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-500 text-white text-sm font-medium rounded-lg transition-all"
+            >
+              Áp dụng
+            </button>
+            {viewFilter !== null && (
+              <button
+                onClick={handleClear}
+                className="px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 text-sm rounded-lg transition-all"
+              >
+                Bỏ lọc
+              </button>
+            )}
+            <button
+              onClick={() => setIsOpen(false)}
+              className="px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 text-sm rounded-lg transition-all"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -2387,12 +2715,28 @@ function VideoItem({
       <div className={`w-3 h-3 rounded-full ${getPlatformColor(item.platform)} flex-shrink-0 shadow-md`} />
 
       <div className="flex-1 min-w-0">
-        <p className="text-sm truncate font-medium" title={item.url}>
+        {item.title && (
+          <p className="text-sm truncate font-medium" title={item.title}>{item.title}</p>
+        )}
+        <p className="text-xs truncate text-slate-500" title={item.url}>
           {item.url}
         </p>
-        <div className="flex items-center gap-2 mt-0.5">
+        <div className="flex items-center gap-2 mt-0.5 flex-wrap">
           <span className="text-xs px-2 py-0.5 rounded-full bg-slate-700 text-slate-400">{item.platform}</span>
           <span className={`text-xs ${getStatusColor(item.status)}`}>{getStatusText(item.status, item.progress)}</span>
+          {item.viewCount !== undefined && item.viewCount > 0 && (
+            <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+              item.viewCount >= 100000
+                ? 'bg-amber-500/20 text-amber-400'
+                : 'bg-blue-500/20 text-blue-400'
+            }`} title={`${item.viewCount.toLocaleString()} lượt xem`}>
+              {item.viewCount >= 1000000
+                ? `${(item.viewCount / 1000000).toFixed(1)}M views`
+                : item.viewCount >= 1000
+                  ? `${(item.viewCount / 1000).toFixed(1)}K views`
+                  : `${item.viewCount} views`}
+            </span>
+          )}
         </div>
       </div>
 
@@ -2446,6 +2790,8 @@ function VideoListSection({
   uniqueChannelIndices,
   statusFilter,
   statusCounts,
+  viewFilter,
+  viewCounts,
   isDownloading,
   downloadsLength,
   pendingCount,
@@ -2454,8 +2800,10 @@ function VideoListSection({
   errorCount,
   selectedForRetry,
   selectAllCompleted,
+  selectAllCompletedRef,
   onChannelFilterChange,
   onStatusFilterChange,
+  onViewFilterChange,
   onRemoveItem,
   onMoveUp,
   onMoveDown,
@@ -2471,6 +2819,8 @@ function VideoListSection({
   uniqueChannelIndices: number[]
   statusFilter: 'all' | 'pending' | 'completed' | 'error'
   statusCounts: { all: number; pending: number; completed: number; error: number }
+  viewFilter: number | null
+  viewCounts: { all: number; hasView: number }
   isDownloading: boolean
   downloadsLength: number
   pendingCount: number
@@ -2479,8 +2829,10 @@ function VideoListSection({
   errorCount: number
   selectedForRetry: Set<number>
   selectAllCompleted: boolean
+  selectAllCompletedRef: React.MutableRefObject<boolean>
   onChannelFilterChange: (v: number | null) => void
   onStatusFilterChange: (v: 'all' | 'pending' | 'completed' | 'error') => void
+  onViewFilterChange: (v: number | null) => void
   onRemoveItem: (id: number) => void
   onMoveUp: (index: number) => void
   onMoveDown: (index: number) => void
@@ -2520,6 +2872,13 @@ function VideoListSection({
             statusCounts={statusCounts}
             onStatusFilterChange={onStatusFilterChange}
           />
+
+          {/* View Filter - hiển thị khi có video đã quét với view count */}
+          <ViewFilterDropdown
+            viewFilter={viewFilter}
+            viewCounts={viewCounts}
+            onViewFilterChange={onViewFilterChange}
+          />
         </div>
 
         <div className="flex items-center gap-4">
@@ -2529,9 +2888,7 @@ function VideoListSection({
               <input
                 type="checkbox"
                 checked={selectedForRetry.size === filteredList.filter(v => v.status !== 'downloading').length}
-                onChange={(e) => {
-                  onSelectAllCompleted(e.target.checked)
-                }}
+                onClick={() => onSelectAllCompleted(!selectAllCompletedRef.current)}
                 className="w-4 h-4 rounded border-slate-500 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-0 bg-slate-700 cursor-pointer"
                 title="Chọn tất cả video đang hiển thị"
               />
@@ -2639,16 +2996,26 @@ function VideoListSection({
 
 function ActionButtons({
   pendingCount,
+  filteredPendingCount,
+  viewFilter,
+  filteredList,
+  hasScannedVideos,
   isDownloading,
   onClearPending,
   onStartDownload,
-  onStopAll
+  onStopAll,
+  onDownloadFiltered
 }: {
   pendingCount: number
+  filteredPendingCount: number
+  viewFilter: number | null
+  filteredList: any[]
+  hasScannedVideos: boolean
   isDownloading: boolean
   onClearPending: () => void
   onStartDownload: () => void
   onStopAll: () => void
+  onDownloadFiltered: (threshold: number) => void
 }) {
   return (
     <div className="flex gap-3">
@@ -2704,6 +3071,19 @@ function ActionButtons({
           >
             Xóa chờ
           </button>
+
+          {/* View filter download button - only show when scanning and view filter is active */}
+          {hasScannedVideos && viewFilter !== null && filteredPendingCount > 0 && (
+            <button
+              onClick={() => onDownloadFiltered(viewFilter)}
+              className="px-4 py-4 rounded-2xl font-medium transition-all flex items-center gap-2 bg-cyan-600 hover:bg-cyan-500 active:scale-[0.98] cursor-pointer"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+              </svg>
+              Tải đã lọc ({filteredPendingCount})
+            </button>
+          )}
         </>
       )}
     </div>
