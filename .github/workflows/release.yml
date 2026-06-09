@@ -42,16 +42,29 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path "main-app/build/bin" -Force | Out-Null
           curl.exe -sL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -o "main-app/build/bin/yt-dlp.exe"
-          curl.exe -sL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/ffmpeg.exe" -o "main-app/build/bin/ffmpeg.exe"
           $ytdlp = Get-Item "main-app/build/bin/yt-dlp.exe"
-          $ffmpeg = Get-Item "main-app/build/bin/ffmpeg.exe"
-          if ($ytdlp.Length -lt 1MB -or $ffmpeg.Length -lt 1MB) {
-            Write-Error "Downloaded file too small, possible failure"
+          if ($ytdlp.Length -lt 1MB) {
+            Write-Error "yt-dlp.exe too small ($($ytdlp.Length) bytes), possible download failure"
             exit 1
           }
-          Write-Output "yt-dlp.exe: $($ytdlp.Length) bytes"
-          Write-Output "ffmpeg.exe: $($ffmpeg.Length) bytes"
-          Write-Output "Both binaries downloaded successfully"
+          Write-Output "yt-dlp.exe: $($ytdlp.Length) bytes - OK"
+          curl.exe -sL "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-06-09-13-57/ffmpeg-n7.1.4-9-gc06af95f12-win64-gpl-shared-7.1.zip" -o "ffmpeg.zip"
+          if ((Get-Item "ffmpeg.zip").Length -lt 1MB) {
+            Write-Error "ffmpeg.zip too small, download failed"
+            exit 1
+          }
+          Write-Output "ffmpeg.zip downloaded, extracting..."
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg-extract" -Force
+          Copy-Item "ffmpeg-extract/bin/ffmpeg.exe" "main-app/build/bin/ffmpeg.exe" -Force
+          $ffmpeg = Get-Item "main-app/build/bin/ffmpeg.exe"
+          if ($ffmpeg.Length -lt 1MB) {
+            Write-Error "ffmpeg.exe too small ($($ffmpeg.Length) bytes)"
+            exit 1
+          }
+          Write-Output "ffmpeg.exe: $($ffmpeg.Length) bytes - OK"
+          Remove-Item "ffmpeg.zip" -Force
+          Remove-Item "ffmpeg-extract" -Recurse -Force
+          Write-Output "Both binaries ready in main-app/build/bin/"
         shell: pwsh
 
       - name: Build Windows app
