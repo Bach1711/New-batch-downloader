@@ -55,7 +55,13 @@ jobs:
           }
           Write-Output "ffmpeg.zip downloaded, extracting..."
           Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg-extract" -Force
-          Copy-Item "ffmpeg-extract/bin/ffmpeg.exe" "main-app/build/bin/ffmpeg.exe" -Force
+          $ffmpegExe = Get-ChildItem -Path "ffmpeg-extract" -Filter "ffmpeg.exe" -Recurse -File | Select-Object -First 1
+          if (-not $ffmpegExe) {
+            Write-Error "ffmpeg.exe not found inside extracted zip"
+            exit 1
+          }
+          Write-Output "Found ffmpeg.exe at: $($ffmpegExe.FullName)"
+          Copy-Item $ffmpegExe.FullName "main-app/build/bin/ffmpeg.exe" -Force
           $ffmpeg = Get-Item "main-app/build/bin/ffmpeg.exe"
           if ($ffmpeg.Length -lt 1MB) {
             Write-Error "ffmpeg.exe too small ($($ffmpeg.Length) bytes)"
