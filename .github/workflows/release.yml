@@ -38,6 +38,15 @@ jobs:
       - name: Install Wails
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
+      - name: Download yt-dlp.exe and ffmpeg.exe
+        run: |
+          New-Item -ItemType Directory -Path "main-app/build/bin" -Force | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "main-app/build/bin/yt-dlp.exe"
+          Write-Output "Downloading ffmpeg..."
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/ffmpeg.exe" -OutFile "main-app/build/bin/ffmpeg.exe"
+          Write-Output "Both binaries downloaded successfully"
+        shell: pwsh
+
       - name: Build Windows app
         run: |
           cd main-app/frontend
