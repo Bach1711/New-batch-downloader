@@ -573,7 +573,9 @@ function App() {
           platform: v.Platform || v.platform || getDomain(v.VideoURL || ''),
           date: new Date().toISOString(),
           channelIndex: channelIndex,
-          channelUrl: chUrl
+          channelUrl: chUrl,
+          viewCount: typeof v.View === 'number' ? v.View : (parseInt(v.View) || undefined),
+          title: v.Title || v.title || '',
         }
       })
 

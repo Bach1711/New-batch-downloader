@@ -1541,9 +1541,28 @@ func (a *App) ImportSessionCSV() map[string]interface{} {
 
 		totalVideos++
 
-		// Đảm bảo đủ 6 cột
-		for len(row) < 6 {
+		// Đảm bảo đủ 7 cột (ChannelURL, Platform, Username, VideoURL, View, Status, ErrorMessage)
+		for len(row) < 7 {
 			row = append(row, "")
+		}
+
+		// Detect format: nếu row[5] là valid status thì là format mới (7 cột)
+		validStatuses := map[string]bool{
+			"pending": true, "completed": true, "error": true,
+			"downloading": true, "success": true, "failed": true, "stopped": true,
+		}
+		var view int64
+		var status, errMsg string
+		if validStatuses[strings.TrimSpace(row[5])] {
+			// Format mới: 7 cột với View ở cột 4
+			view = parseInt64Safe(row[4])
+			status = strings.TrimSpace(row[5])
+			errMsg = strings.TrimSpace(row[6])
+		} else {
+			// Format cũ: 6 cột không có View
+			view = 0
+			status = strings.TrimSpace(row[4])
+			errMsg = strings.TrimSpace(row[5])
 		}
 
 		record := SessionRecord{
@@ -1551,8 +1570,9 @@ func (a *App) ImportSessionCSV() map[string]interface{} {
 			Platform:     strings.TrimSpace(row[1]),
 			Username:     strings.TrimSpace(row[2]),
 			VideoURL:     strings.TrimSpace(row[3]),
-			Status:       strings.TrimSpace(row[4]),
-			ErrorMessage: strings.TrimSpace(row[5]),
+			View:         view,
+			Status:       status,
+			ErrorMessage: errMsg,
 		}
 
 		// Thêm vào globalSession.records
