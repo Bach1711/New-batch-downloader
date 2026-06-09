@@ -2685,7 +2685,10 @@ function VideoItem({
     }
   }
 
+  const [titleExpanded, setTitleExpanded] = useState(false)
+
   const showRetryCheckbox = ['completed', 'error', 'stopped'].includes(item.status)
+  const titleLines = 2
 
   return (
     <div
@@ -2699,7 +2702,7 @@ function VideoItem({
           className="w-5 h-5 rounded border-slate-500 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-0 bg-slate-700 cursor-pointer flex-shrink-0"
         />
       )}
-      
+
       {!showRetryCheckbox && (
         <div className="w-5 h-5 flex-shrink-0" />
       )}
@@ -2716,29 +2719,54 @@ function VideoItem({
 
       <div className={`w-3 h-3 rounded-full ${getPlatformColor(item.platform)} flex-shrink-0 shadow-md`} />
 
-      <div className="flex-1 min-w-0">
-        {item.title && (
-          <p className="text-sm truncate font-medium" title={item.title}>{item.title}</p>
-        )}
-        <p className="text-xs truncate text-slate-500" title={item.url}>
-          {item.url}
-        </p>
-        <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-          <span className="text-xs px-2 py-0.5 rounded-full bg-slate-700 text-slate-400">{item.platform}</span>
-          <span className={`text-xs ${getStatusColor(item.status)}`}>{getStatusText(item.status, item.progress)}</span>
-          {item.viewCount !== undefined && item.viewCount > 0 && (
-            <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-              item.viewCount >= 100000
-                ? 'bg-amber-500/20 text-amber-400'
-                : 'bg-blue-500/20 text-blue-400'
-            }`} title={`${item.viewCount.toLocaleString()} lượt xem`}>
-              {item.viewCount >= 1000000
-                ? `${(item.viewCount / 1000000).toFixed(1)}M views`
-                : item.viewCount >= 1000
-                  ? `${(item.viewCount / 1000).toFixed(1)}K views`
-                  : `${item.viewCount} views`}
-            </span>
+      <div className="flex-1 min-w-0 flex items-start gap-2">
+        <div className="flex-1 min-w-0">
+          {item.title ? (
+            <div>
+              <div className="flex items-start gap-1.5">
+                <p
+                  className={`text-sm font-medium text-slate-200 ${
+                    titleExpanded ? '' : 'line-clamp-2'
+                  }`}
+                  title={item.title}
+                >
+                  {item.title}
+                </p>
+                <button
+                  onClick={() => setTitleExpanded(v => !v)}
+                  className="flex-shrink-0 mt-0.5 p-0.5 rounded text-slate-400 hover:text-cyan-400 hover:bg-slate-700/50 transition-all"
+                  title={titleExpanded ? 'Thu gọn tiêu đề' : 'Xem đầy đủ tiêu đề'}
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                    style={{ transform: titleExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}>
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l4-4 4 4m0 6l-4 4-4-4" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-slate-400">Không có tiêu đề</p>
           )}
+          <p className="text-xs truncate text-slate-500" title={item.url}>
+            {item.url}
+          </p>
+          <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+            <span className="text-xs px-2 py-0.5 rounded-full bg-slate-700 text-slate-400">{item.platform}</span>
+            <span className={`text-xs ${getStatusColor(item.status)}`}>{getStatusText(item.status, item.progress)}</span>
+            {item.viewCount !== undefined && item.viewCount > 0 && (
+              <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                item.viewCount >= 100000
+                  ? 'bg-amber-500/20 text-amber-400'
+                  : 'bg-blue-500/20 text-blue-400'
+              }`} title={`${item.viewCount.toLocaleString()} lượt xem`}>
+                {item.viewCount >= 1000000
+                  ? `${(item.viewCount / 1000000).toFixed(1)}M views`
+                  : item.viewCount >= 1000
+                    ? `${(item.viewCount / 1000).toFixed(1)}K views`
+                    : `${item.viewCount} views`}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
