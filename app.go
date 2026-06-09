@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,11 +27,9 @@ import (
 	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
-
 	toast "git.sr.ht/~jackmordaunt/go-toast/v2"
 )
 
-// Embed yt-dlp and ffmpeg from build/bin directory
 //go:embed build/bin/yt-dlp.exe build/bin/ffmpeg.exe
 var bundledBinaries embed.FS
 
@@ -199,6 +202,7 @@ type SessionRecord struct {
 	Platform     string
 	Username     string
 	VideoURL     string
+	View        int64
 	Status       string // pending, success, error
 	ErrorMessage string
 }
@@ -702,7 +706,7 @@ func InitSessionCSV(outputDir string) (string, error) {
 	fmt.Printf("[SESSION] Tạo file tại: %s\n", absoluteFilePath)
 
 	// Tạo file với header
-	header := "Channel_URL,Platform,Username,Video_URL,Status,Error_Message\n"
+	header := "Channel_URL,Platform,Username,Video_URL,View,Status,Error_Message\n"
 	if err := os.WriteFile(absoluteFilePath, []byte(header), 0644); err != nil {
 		return "", fmt.Errorf("không thể tạo file session: %w", err)
 	}
@@ -721,7 +725,7 @@ func InitSessionCSV(outputDir string) (string, error) {
 }
 
 // AddVideoToSession - Thêm video vào file CSV (khi quét kênh xong)
-func AddVideoToSession(channelURL, platform, username, videoURL string) error {
+func AddVideoToSession(channelURL, platform, username, videoURL string, viewCount int64) error {
 	sessionFileMutex.Lock()
 	defer sessionFileMutex.Unlock()
 
@@ -737,11 +741,12 @@ func AddVideoToSession(channelURL, platform, username, videoURL string) error {
 	defer f.Close()
 
 	// Format CSV row
-	row := fmt.Sprintf("%s,%s,%s,%s,%s,%s\n",
+	row := fmt.Sprintf("%s,%s,%s,%s,%d,%s,%s\n",
 		escapeCSV(channelURL),
 		escapeCSV(platform),
 		escapeCSV(username),
 		escapeCSV(videoURL),
+		viewCount,
 		"pending",
 		"")
 	f.WriteString(row)
@@ -752,6 +757,7 @@ func AddVideoToSession(channelURL, platform, username, videoURL string) error {
 		Platform:     platform,
 		Username:     username,
 		VideoURL:     videoURL,
+		View:        viewCount,
 		Status:       "pending",
 		ErrorMessage: "",
 	})
@@ -777,6 +783,13 @@ func (a *App) AddVideosToSession(videos []map[string]string) map[string]interfac
 		platform := v["platform"]
 		username := v["username"]
 		videoURL := v["videoURL"]
+		viewCountStr := v["viewCount"]
+		var viewCount int64
+		if viewCountStr != "" {
+			if vc, err := strconv.ParseInt(viewCountStr, 10, 64); err == nil {
+				viewCount = vc
+			}
+		}
 
 		if channelURL == "" || videoURL == "" {
 			continue
@@ -788,11 +801,12 @@ func (a *App) AddVideosToSession(videos []map[string]string) map[string]interfac
 			continue
 		}
 
-		row := fmt.Sprintf("%s,%s,%s,%s,%s,%s\n",
+		row := fmt.Sprintf("%s,%s,%s,%s,%d,%s,%s\n",
 			escapeCSV(channelURL),
 			escapeCSV(platform),
 			escapeCSV(username),
 			escapeCSV(videoURL),
+			viewCount,
 			"pending",
 			"")
 		f.WriteString(row)
@@ -803,6 +817,7 @@ func (a *App) AddVideosToSession(videos []map[string]string) map[string]interfac
 			Platform:     platform,
 			Username:     username,
 			VideoURL:     videoURL,
+			View:        viewCount,
 			Status:       "pending",
 			ErrorMessage: "",
 		})
@@ -947,9 +962,9 @@ func (a *App) UpdateVideoStatusInSession(videoURL, status, errorMsg string) map[
 			// So sánh cả URL gốc và URL đã normalize
 			if trimmedColURL == trimmedVideoURL || normalizedColURL == normalizedInputURL {
 				fmt.Printf("[SESSION] Tìm thấy video ở dòng %d: %s (so với %s)\n", i, trimmedColURL, trimmedVideoURL)
-				// Cập nhật status (cột 5) và error (cột 6)
-				cols[4] = trimmedStatus
-				cols[5] = trimmedError
+			// Cập nhật status (cột 6) và error (cột 7)
+			cols[5] = trimmedStatus
+			cols[6] = trimmedError
 				allLines[len(allLines)-1] = cols
 				found = true
 				updatedLine = i
@@ -1066,8 +1081,8 @@ func updateSessionStatusInternal(videoURL, status, errorMsg string) error {
 			// So sánh cả URL gốc và URL đã normalize
 			if trimmedColURL == trimmedVideoURL || normalizedColURL == normalizedInputURL {
 				fmt.Printf("[SESSION] Tìm thấy video ở dòng %d\n", i)
-				cols[4] = trimmedStatus
-				cols[5] = trimmedError
+				cols[5] = trimmedStatus
+				cols[6] = trimmedError
 				allLines[len(allLines)-1] = cols
 				found = true
 				updatedLine = i
@@ -1152,11 +1167,12 @@ func UpdateVideoStatus(videoURL, newStatus, errorMsg string) error {
 
 			// So sánh cả URL gốc và URL đã normalize
 			if cols[3] == videoURL || normalizedColURL == normalizedInputURL {
-				lines[i] = fmt.Sprintf("%s,%s,%s,%s,%s,%s",
+				lines[i] = fmt.Sprintf("%s,%s,%s,%s,%s,%s,%s",
 					escapeCSV(cols[0]),
 					escapeCSV(cols[1]),
 					escapeCSV(cols[2]),
 					escapeCSV(cols[3]), // Giữ nguyên URL gốc trong file
+					cols[4],            // Giữ nguyên View
 					newStatus,
 					escapeCSV(errorMsg))
 				found = true
@@ -1370,21 +1386,31 @@ func (a *App) LoadLatestPendingSession() map[string]interface{} {
 			continue
 		}
 
-		// Đảm bảo đủ 6 cột
-		for len(row) < 6 {
+		// Đảm bảo đủ 7 cột (View là cột 5)
+		for len(row) < 7 {
 			row = append(row, "")
 		}
 
-		// Chỉ lấy dòng có Status == "pending"
-		status := strings.TrimSpace(row[4])
+		// Detect format: nếu row[4] là valid status thì là format cũ (6 cột)
+		validStatuses := map[string]bool{
+			"pending": true, "completed": true, "error": true,
+			"downloading": true, "success": true, "failed": true, "stopped": true,
+		}
+		statusIdx, errorIdx := 5, 6
+		if validStatuses[strings.TrimSpace(row[4])] {
+			// Format cũ: no View column
+			statusIdx, errorIdx = 4, 5
+		}
+		status := strings.TrimSpace(row[statusIdx])
 		if status == "pending" {
 			pendingVideos = append(pendingVideos, SessionRecord{
 				ChannelURL:   strings.TrimSpace(row[0]),
 				Platform:     strings.TrimSpace(row[1]),
 				Username:     strings.TrimSpace(row[2]),
 				VideoURL:     strings.TrimSpace(row[3]),
+				View:         parseInt64Safe(row[4]),
 				Status:       status,
-				ErrorMessage: strings.TrimSpace(row[5]),
+				ErrorMessage: strings.TrimSpace(row[errorIdx]),
 			})
 		}
 	}
@@ -1561,6 +1587,18 @@ func (a *App) ImportSessionCSV() map[string]interface{} {
 	}
 }
 
+// parseInt64Safe parses a string to int64 safely, returns 0 on error
+func parseInt64Safe(s string) int64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	if v, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return v
+	}
+	return 0
+}
+
 // escapeCSV - Escape ký tự đặc biệt trong CSV
 func escapeCSV(s string) string {
 	if strings.ContainsAny(s, ",\"\n") {
@@ -1590,8 +1628,8 @@ func parseCsvLine(line string) SessionRecord {
 	}
 	cols = append(cols, field.String())
 
-	if len(cols) < 6 {
-		for len(cols) < 6 {
+	if len(cols) < 7 {
+		for len(cols) < 7 {
 			cols = append(cols, "")
 		}
 	}
@@ -1601,8 +1639,9 @@ func parseCsvLine(line string) SessionRecord {
 		Platform:     cols[1],
 		Username:     cols[2],
 		VideoURL:     cols[3],
-		Status:       cols[4],
-		ErrorMessage: cols[5],
+		View:        parseInt64Safe(cols[4]),
+		Status:       cols[5],
+		ErrorMessage: cols[6],
 	}
 }
 
@@ -5229,3 +5268,434 @@ func GetChannelLogFiles(dir string) ([]string, error) {
 	return logFiles, nil
 }
 
+// ============ VIDEO METADATA (View Count) ============
+
+type VideoMetadata struct {
+	URL      string `json:"url"`
+	Title    string `json:"title"`
+	ViewCount int64  `json:"viewCount"`
+	Duration  int64  `json:"duration"`
+}
+
+// GetChannelVideosWithDetails fetches video URLs and metadata including view count
+func (a *App) GetChannelVideosWithDetails(channelURL string) ([]VideoMetadata, error) {
+	channelURL = strings.TrimSpace(channelURL)
+	if channelURL == "" {
+		return []VideoMetadata{}, nil
+	}
+
+	if err := ensureYTDL(); err != nil {
+		fmt.Printf("GetChannelVideosWithDetails: ensureYTDL error: %v\n", err)
+		return []VideoMetadata{}, err
+	}
+
+	ytDlpPath, err := getYTDLPath()
+	if err != nil {
+		return []VideoMetadata{}, err
+	}
+
+	platform := getPlatformName(channelURL)
+
+	args := []string{
+		"--dump-json",
+		"--no-warnings",
+		"--no-check-certificate",
+		"--playlist-end", "5000",
+		"--flat-playlist",
+	}
+
+	if platform == "TikTok" {
+		args = append(args, "--geo-bypass", "--geo-bypass-country", "US")
+	}
+	args = append(args, channelURL)
+
+	cmd := exec.Command(ytDlpPath, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		fmt.Printf("GetChannelVideosWithDetails: yt-dlp error: %v\nOutput: %s\n", err, string(output))
+		return []VideoMetadata{}, fmt.Errorf("yt-dlp error: %v", err)
+	}
+
+	return parseVideoMetadata(output, platform)
+}
+
+func parseVideoMetadata(output []byte, platform string) ([]VideoMetadata, error) {
+	// Try parsing as array of video objects
+	var entries []map[string]interface{}
+	if err := json.Unmarshal(output, &entries); err != nil {
+		// Try parsing as single object or newline-separated JSON
+		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+		entries = make([]map[string]interface{}, 0, len(lines))
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var obj map[string]interface{}
+			if err2 := json.Unmarshal([]byte(line), &obj); err2 == nil {
+				entries = append(entries, obj)
+			}
+		}
+	}
+
+	result := make([]VideoMetadata, 0, len(entries))
+	seenID := make(map[string]bool)
+
+	for _, entry := range entries {
+		id, _ := entry["id"].(string)
+		if id == "" || seenID[id] {
+			continue
+		}
+		seenID[id] = true
+
+		var url string
+		if wu, ok := entry["webpage_url"].(string); ok && wu != "" {
+			url = wu
+		} else if u, ok := entry["url"].(string); ok && u != "" {
+			url = u
+		} else if id != "" {
+			switch platform {
+			case "YouTube":
+				url = "https://www.youtube.com/watch?v=" + id
+			case "TikTok":
+				url = "https://www.tiktok.com/@/video/" + id
+			}
+		}
+
+		title, _ := entry["title"].(string)
+
+		var viewCount int64
+		if vc, ok := entry["view_count"].(float64); ok {
+			viewCount = int64(vc)
+		}
+
+		var duration int64
+		if dur, ok := entry["duration"].(float64); ok {
+			duration = int64(dur)
+		}
+
+		if url != "" {
+			result = append(result, VideoMetadata{
+				URL:       url,
+				Title:     title,
+				ViewCount: viewCount,
+				Duration:  duration,
+			})
+		}
+	}
+
+	return result, nil
+}
+
+// ============ UPDATE SYSTEM ============
+
+const (
+	updateOwner       = "Bach1711"
+	updateRepo        = "New-batch-downloader"
+	updateAPIBase     = "https://api.github.com/repos/" + updateOwner + "/" + updateRepo + "/releases/latest"
+	updateDownloadURL = "https://github.com/" + updateOwner + "/" + updateRepo + "/releases/download"
+	updateExeName     = "MASYS.video.downloader.exe"
+)
+
+type UpdateInfo struct {
+	HasUpdate  bool   `json:"hasUpdate"`
+	Current    string `json:"current"`
+	Latest     string `json:"latest"`
+	DownloadURL string `json:"downloadURL"`
+	ChecksumURL string `json:"checksumURL"`
+	Body       string `json:"body"`
+}
+
+type downloadProgress struct {
+	Percent int
+	Status  string
+}
+
+// GetCurrentVersion returns the current app version from wails.json
+func (a *App) GetCurrentVersion() string {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "1.0.0"
+	}
+	exeDir := filepath.Dir(exePath)
+	wailsPath := filepath.Join(exeDir, "wails.json")
+	data, err := os.ReadFile(wailsPath)
+	if err != nil {
+		return "1.0.0"
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return "1.0.0"
+	}
+	if v, ok := m["version"].(string); ok {
+		return strings.TrimPrefix(v, "v")
+	}
+	return "1.0.0"
+}
+
+// CheckForUpdate queries GitHub API for the latest release and returns update info
+func (a *App) CheckForUpdate() (UpdateInfo, error) {
+	currentVer := a.GetCurrentVersion()
+	info := UpdateInfo{Current: currentVer, HasUpdate: false}
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	req, err := http.NewRequest("GET", updateAPIBase, nil)
+	if err != nil {
+		return info, err
+	}
+	req.Header.Set("User-Agent", "MASYS-Updater/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return info, fmt.Errorf("khong the ket noi GitHub: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return info, fmt.Errorf("GitHub API tra loi: %s", resp.Status)
+	}
+
+	var release map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		return info, err
+	}
+
+	tag, _ := release["tag_name"].(string)
+	latestVer := strings.TrimPrefix(tag, "v")
+	info.Latest = latestVer
+	info.Body, _ = release["body"].(string)
+
+	if latestVer == "" || latestVer == currentVer {
+		return info, nil
+	}
+
+	// Simple version comparison
+	cParts := strings.Split(currentVer, ".")
+	lParts := strings.Split(latestVer, ".")
+	for i := 0; i < max(len(cParts), len(lParts)); i++ {
+		c := 0
+		l := 0
+		if i < len(cParts) {
+			if v, err := strconv.Atoi(cParts[i]); err == nil {
+				c = v
+			}
+		}
+		if i < len(lParts) {
+			if v, err := strconv.Atoi(lParts[i]); err == nil {
+				l = v
+			}
+		}
+		if l > c {
+			info.HasUpdate = true
+			break
+		}
+		if c > l {
+			break
+		}
+	}
+
+	if info.HasUpdate {
+		info.DownloadURL = updateDownloadURL + "/" + tag + "/" + updateExeName
+		info.ChecksumURL = updateDownloadURL + "/" + tag + "/SHA256SUMS.txt"
+	}
+
+	return info, nil
+}
+
+// DownloadUpdate downloads the new exe, verifies checksum, and triggers installation
+func (a *App) DownloadUpdate(progressCallback string) error {
+	wailsruntime.EventsEmit(a.ctx, "update-progress", downloadProgress{Percent: 0, Status: "Dang kiem tra cap nhat..."})
+
+	updateInfo, err := a.CheckForUpdate()
+	if err != nil {
+		return err
+	}
+	if !updateInfo.HasUpdate {
+		return fmt.Errorf("khong co cap nhat moi")
+	}
+
+	// 1. Download checksum file
+	checksumData, err := a.downloadFile(updateInfo.ChecksumURL, "SHA256SUMS.txt", 10)
+	if err != nil {
+		return fmt.Errorf("khong the tai checksum: %v", err)
+	}
+
+	// 2. Download new exe
+	wailsruntime.EventsEmit(a.ctx, "update-progress", downloadProgress{Percent: 0, Status: "Dang tai xuong phien ban moi..."})
+	newExeData, err := a.downloadFileWithProgress(updateInfo.DownloadURL, updateExeName, func(p int) {
+		wailsruntime.EventsEmit(a.ctx, "update-progress", downloadProgress{Percent: p, Status: fmt.Sprintf("Dang tai xuong: %d%%", p)})
+	})
+	if err != nil {
+		return fmt.Errorf("khong the tai file cap nhat: %v", err)
+	}
+
+	// 3. Verify checksum
+	if err := a.verifyChecksum(newExeData, checksumData, updateExeName); err != nil {
+		return err
+	}
+
+	// 4. Stage the update
+	wailsruntime.EventsEmit(a.ctx, "update-progress", downloadProgress{Percent: 100, Status: "Dang cai dat..."})
+	if err := a.stageUpdate(newExeData, updateExeName, updateInfo.Latest); err != nil {
+		return err
+	}
+
+	wailsruntime.EventsEmit(a.ctx, "update-progress", downloadProgress{Percent: 100, Status: "Hoan tat! App se khoi dong lai."})
+	return nil
+}
+
+func (a *App) downloadFile(url string, filename string, maxRetries int) ([]byte, error) {
+	var lastErr error
+	for i := 0; i < maxRetries; i++ {
+		client := &http.Client{Timeout: 30 * time.Second}
+		req, _ := http.NewRequest("GET", url, nil)
+		req.Header.Set("User-Agent", "MASYS-Updater/1.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			lastErr = err
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		return data, nil
+	}
+	return nil, lastErr
+}
+
+func (a *App) downloadFileWithProgress(url string, filename string, onProgress func(int)) ([]byte, error) {
+	client := &http.Client{Timeout: 300 * time.Second}
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Header.Set("User-Agent", "MASYS-Updater/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	totalSize, _ := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
+	var downloaded int64
+	buf := make([]byte, 32*1024)
+	var data []byte
+
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			data = append(data, buf[:n]...)
+			downloaded += int64(n)
+			if totalSize > 0 {
+				p := int(float64(downloaded) / float64(totalSize) * 100)
+				onProgress(p)
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
+func (a *App) verifyChecksum(fileData []byte, checksumData []byte, filename string) error {
+	hash := sha256.Sum256(fileData)
+	actualHash := strings.ToLower(hex.EncodeToString(hash[:]))
+
+	scanner := bufio.NewReader(strings.NewReader(string(checksumData)))
+	for {
+		line, err := scanner.ReadString('\n')
+		if err != nil && err != io.EOF {
+			break
+		}
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			if err == io.EOF {
+				break
+			}
+			continue
+		}
+		parts := strings.SplitN(line, " ", 2)
+		if len(parts) < 2 {
+			continue
+		}
+		expectedHash := strings.ToLower(strings.TrimSpace(parts[0]))
+		fname := strings.TrimSpace(parts[1])
+		if strings.HasPrefix(fname, "*") {
+			fname = strings.TrimPrefix(fname, "*")
+		}
+		if fname == filename || fname == `"`+filename+`"` {
+			if actualHash != expectedHash {
+				return fmt.Errorf("checksum khong khop: cho nay=%s, mong muon=%s", actualHash, expectedHash)
+			}
+			return nil
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+	return fmt.Errorf("khong tim thay checksum cho %s", filename)
+}
+
+func (a *App) stageUpdate(newExeData []byte, filename string, newVersion string) error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("khong the xac dinh duong dan exe: %v", err)
+	}
+	updateDir := filepath.Join(os.TempDir(), "MASYS-Updater")
+	if err := os.MkdirAll(updateDir, 0755); err != nil {
+		return fmt.Errorf("khong the tao thu muc tam: %v", err)
+	}
+
+	newExePath := filepath.Join(updateDir, filename)
+	if err := os.WriteFile(newExePath, newExeData, 0755); err != nil {
+		return fmt.Errorf("khong the ghi file tam: %v", err)
+	}
+
+	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+$exePath = '%s'
+$newExe = '%s'
+$newVersion = '%s'
+Start-Sleep -Seconds 2
+$retry = 0
+while ($retry -lt 5) {
+    try {
+        Copy-Item -Path $newExe -Destination $exePath -Force
+        break
+    } catch {
+        Start-Sleep -Seconds 2
+        $retry++
+    }
+}
+Remove-Item -Path (Split-Path $newExe -Parent) -Recurse -Force -ErrorAction SilentlyContinue
+Start-Process $exePath
+`, strings.ReplaceAll(exePath, "'", "''"), strings.ReplaceAll(newExePath, "'", "''"), newVersion)
+
+	scriptPath := filepath.Join(updateDir, "update.ps1")
+	if err := os.WriteFile(scriptPath, []byte(script), 0644); err != nil {
+		return fmt.Errorf("khong the tao script cai dat: %v", err)
+	}
+
+	wailsruntime.EventsEmit(a.ctx, "update-progress", downloadProgress{Percent: 100, Status: "Hoan tat! App se khoi dong lai."})
+
+	cmd := exec.Command("powershell", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("khong the khoi dong script cai dat: %v", err)
+	}
+
+	time.Sleep(500 * time.Millisecond)
+	os.Exit(0)
+	return nil
+}

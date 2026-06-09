@@ -19,14 +19,14 @@ Unicode true
 ####
 ## The following information is taken from the ProjectInfo file, but they can be overwritten here.
 ####
-## !define INFO_PROJECTNAME    "MyProject" # Default "{{.Name}}"
-## !define INFO_COMPANYNAME    "MyCompany" # Default "{{.Info.CompanyName}}"
-## !define INFO_PRODUCTNAME    "MyProduct" # Default "{{.Info.ProductName}}"
-## !define INFO_PRODUCTVERSION "1.0.0"     # Default "{{.Info.ProductVersion}}"
-## !define INFO_COPYRIGHT      "Copyright" # Default "{{.Info.Copyright}}"
+## !define INFO_PROJECTNAME    "MASYS.video.downloader"
+## !define INFO_COMPANYNAME    "MASYS"
+## !define INFO_PRODUCTNAME    "MASYS Video Downloader"
+## !define INFO_PRODUCTVERSION "1.0.1"
+## !define INFO_COPYRIGHT      "Copyright 2024 MASYS"
 ###
-## !define PRODUCT_EXECUTABLE  "Application.exe"      # Default "${INFO_PROJECTNAME}.exe"
-## !define UNINST_KEY_NAME     "UninstKeyInRegistry"  # Default "${INFO_COMPANYNAME}${INFO_PRODUCTNAME}"
+## !define PRODUCT_EXECUTABLE  "MASYS.video.downloader.exe"
+## !define UNINST_KEY_NAME     "MASYSMASYSVideoDownloader"
 ####
 ## !define REQUEST_EXECUTION_LEVEL "admin"            # Default "admin"  see also https://nsis.sourceforge.io/Docs/Chapter4.html
 ####
@@ -87,13 +87,6 @@ Section
     SetOutPath $INSTDIR
 
     !insertmacro wails.files
-
-    ; ============================================================
-    ; COPY yt-dlp.exe and ffmpeg.exe to app directory
-    ; This allows the app to find them without PATH
-    ; ============================================================
-    File /nonfatal "..\..\build\bin\yt-dlp.exe"
-    File /nonfatal "..\..\build\bin\ffmpeg.exe"
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"

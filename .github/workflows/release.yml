@@ -1,0 +1,68 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Git tag to build (e.g. v1.0.1)'
+        required: true
+        type: string
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Get tag
+        id: vars
+        run: |
+          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8
+        shell: pwsh
+
+      - name: Checkout main app source
+        uses: actions/checkout@v4
+        with:
+          repository: Bach1711/New-batch-downloader
+          path: main-app
+          ref: ${{ steps.vars.outputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Install Wails
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build Windows app
+        run: |
+          cd main-app/frontend
+          npm ci
+          npm run build
+          cd ..
+          wails build --platform windows/amd64
+        shell: pwsh
+
+      - name: Compute SHA256 checksum
+        run: |
+          $exe = "main-app/build/bin/MASYS.video.downloader.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "File not found: $exe"
+            exit 1
+          }
+          $checksum = (Get-FileHash -Algorithm SHA256 $exe | Select-Object -ExpandProperty Hash).ToLower()
+          Write-Output "$checksum  MASYS.video.downloader.exe" | Out-File -FilePath "SHA256SUMS.txt" -Encoding utf8
+          Get-Content "SHA256SUMS.txt"
+        shell: pwsh
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.vars.outputs.tag }}
+          name: ${{ steps.vars.outputs.tag }}
+          files: |
+            main-app/build/bin/MASYS.video.downloader.exe
+            SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
