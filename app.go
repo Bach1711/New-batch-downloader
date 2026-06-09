@@ -5339,6 +5339,77 @@ func (a *App) GetChannelVideosWithDetails(channelURL string) ([]VideoMetadata, e
 	return parseVideoMetadata(output, platform)
 }
 
+// extractViewCount extracts view count from a yt-dlp JSON entry, trying multiple field names per platform.
+// yt-dlp uses "view_count" for YouTube/Facebook, but may use different keys for TikTok/Instagram.
+func extractViewCount(entry map[string]interface{}, platform string) int64 {
+	// Define platform-specific field name priority lists
+	var fieldNames []string
+	switch platform {
+	case "TikTok":
+		// TikTok: yt-dlp may use play_count, view_count, or viewer_count
+		fieldNames = []string{"play_count", "view_count", "viewer_count"}
+	case "Instagram":
+		// Instagram: yt-dlp typically uses view_count or play_count
+		fieldNames = []string{"view_count", "play_count", "viewer_count"}
+	case "Facebook":
+		// Facebook: yt-dlp uses view_count or total_views
+		fieldNames = []string{"view_count", "total_views", "views", "view"}
+	default: // YouTube and others
+		fieldNames = []string{"view_count", "view"}
+	}
+
+	// Try each field in order
+	for _, field := range fieldNames {
+		if val, ok := entry[field]; ok {
+			switch v := val.(type) {
+			case float64:
+				return int64(v)
+			case int64:
+				return v
+			case int:
+				return int64(v)
+			case string:
+				if v == "" {
+					continue
+				}
+				if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+					return n
+				}
+			}
+		}
+	}
+
+	// Try common fallback: "stats" nested object (some platforms)
+	if stats, ok := entry["stats"].(map[string]interface{}); ok {
+		for _, field := range []string{"view_count", "views", "play_count"} {
+			if val, ok := stats[field]; ok {
+				if v, ok := val.(float64); ok {
+					return int64(v)
+				}
+				if v, ok := val.(int64); ok {
+					return v
+				}
+			}
+		}
+	}
+
+	// Last fallback: iterate over all keys looking for anything with "view" in the name
+	for key, val := range entry {
+		if strings.Contains(strings.ToLower(key), "view") || strings.Contains(strings.ToLower(key), "play") {
+			switch v := val.(type) {
+			case float64:
+				return int64(v)
+			case int64:
+				return v
+			case int:
+				return int64(v)
+			}
+		}
+	}
+
+	return 0
+}
+
 func parseVideoMetadata(output []byte, platform string) ([]VideoMetadata, error) {
 	// Try parsing as array of video objects
 	var entries []map[string]interface{}
@@ -5384,10 +5455,7 @@ func parseVideoMetadata(output []byte, platform string) ([]VideoMetadata, error)
 
 		title, _ := entry["title"].(string)
 
-		var viewCount int64
-		if vc, ok := entry["view_count"].(float64); ok {
-			viewCount = int64(vc)
-		}
+		viewCount := extractViewCount(entry, platform)
 
 		var duration int64
 		if dur, ok := entry["duration"].(float64); ok {
