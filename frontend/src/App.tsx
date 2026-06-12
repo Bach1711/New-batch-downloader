@@ -1618,129 +1618,113 @@ function App() {
           <p className="text-slate-400 mt-2">Hỗ trợ YouTube, TikTok, Facebook, Instagram và nhiều hơn</p>
         </div>
 
-        {/* Tabs */}
-        <div className="flex gap-2 bg-slate-800/50 p-1 rounded-xl w-fit mx-auto">
-          <button
-            onClick={() => setActiveTab('download')}
-            className={`px-6 py-2 rounded-lg font-medium transition-all duration-200 ${
-              activeTab === 'download'
-                ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg'
-                : 'text-slate-400 hover:text-white hover:bg-slate-700'
-            }`}
-          >
-            Tải Video
-          </button>
-        </div>
+        {/* Settings Bar */}
+        <SettingsBar
+          outputDir={outputDir}
+          sessionDir={sessionDir}
+          quality={quality}
+          threads={threads}
+          isDownloading={isDownloading}
+          onSelectDirectory={handleSelectDirectory}
+          onSelectSessionDirectory={handleSelectSessionDirectory}
+          onQualityChange={setQuality}
+          onThreadsChange={(v) => setThreads(Number(v))}
+        />
 
-        <>
-            {/* Settings Bar */}
-            <SettingsBar
-              outputDir={outputDir}
-              sessionDir={sessionDir}
-              quality={quality}
-              threads={threads}
-              isDownloading={isDownloading}
-              onSelectDirectory={handleSelectDirectory}
-              onSelectSessionDirectory={handleSelectSessionDirectory}
-              onQualityChange={setQuality}
-              onThreadsChange={(v) => setThreads(Number(v))}
-            />
+        {/* Import Buttons */}
+        <ImportButtons
+          isDownloading={isDownloading}
+          completedCount={completedCount}
+          pendingCount={pendingCount}
+          downloadsLength={downloads.length}
+          onImportLink={handleImportLink}
+          onImportProgress={handleImportProgress}
+          onClearCompleted={handleClearCompleted}
+          onClearPending={handleClearPending}
+          onClearAll={handleClearAll}
+          onImportSession={handleImportSession}
+        />
 
-            {/* Import Buttons */}
-            <ImportButtons
-              isDownloading={isDownloading}
-              completedCount={completedCount}
-              pendingCount={pendingCount}
-              downloadsLength={downloads.length}
-              onImportLink={handleImportLink}
-              onImportProgress={handleImportProgress}
-              onClearCompleted={handleClearCompleted}
-              onClearPending={handleClearPending}
-              onClearAll={handleClearAll}
-              onImportSession={handleImportSession}
-            />
+        {/* Channel Section */}
+        <ChannelSection
+          channels={channels}
+          channelsExpanded={channelsExpanded}
+          isDownloading={isDownloading}
+          isScanningChannel={isScanningChannel}
+          isChannelCycling={isChannelCycling}
+          cycleCurrentChannelIndex={cycleCurrentChannelIndex}
+          cycleChannelListLength={cycleChannelList.length}
+          cycleStatus={cycleStatus}
+          cycleCompletedVideos={cycleCompletedVideos}
+          cycleTotalVideos={cycleTotalVideos}
+          hasScannedVideos={hasScannedVideos}
+          scannedVideos={scannedVideos}
+          onChannelsChange={setChannels}
+          onRemoveChannel={(idx) => setChannels(prev => prev.filter((_, i) => i !== idx))}
+          onClearAllChannels={() => setChannels([])}
+          onStopCycle={handleStopCycle}
+          onToggleExpand={() => setChannelsExpanded(!channelsExpanded)}
+          onScanChannel={handleScanChannel}
+          onStartScannedDownload={handleStartScannedDownload}
+          onSessionClick={handleSessionClick}
+          pausedSession={pausedSession}
+          currentSession={currentSession}
+        />
 
-            {/* Channel Section */}
-            <ChannelSection
-              channels={channels}
-              channelsExpanded={channelsExpanded}
-              isDownloading={isDownloading}
-              isScanningChannel={isScanningChannel}
-              isChannelCycling={isChannelCycling}
-              cycleCurrentChannelIndex={cycleCurrentChannelIndex}
-              cycleChannelListLength={cycleChannelList.length}
-              cycleStatus={cycleStatus}
-              cycleCompletedVideos={cycleCompletedVideos}
-              cycleTotalVideos={cycleTotalVideos}
-              hasScannedVideos={hasScannedVideos}
-              scannedVideos={scannedVideos}
-              onChannelsChange={setChannels}
-              onRemoveChannel={(idx) => setChannels(prev => prev.filter((_, i) => i !== idx))}
-              onClearAllChannels={() => setChannels([])}
-              onStopCycle={handleStopCycle}
-              onToggleExpand={() => setChannelsExpanded(!channelsExpanded)}
-              onScanChannel={handleScanChannel}
-              onStartScannedDownload={handleStartScannedDownload}
-              onSessionClick={handleSessionClick}
-              pausedSession={pausedSession}
-              currentSession={currentSession}
-            />
+        {/* Quick Add */}
+        <QuickAddSection
+          isDownloading={isDownloading}
+          onAddUrls={handleAddUrls}
+        />
 
-            {/* Quick Add */}
-            <QuickAddSection
-              isDownloading={isDownloading}
-              onAddUrls={handleAddUrls}
-            />
+        {/* Video List */}
+        <VideoListSection
+          videoList={getVideoList()}
+          filteredList={filteredVideoList}
+          hasScannedVideos={hasScannedVideos}
+          channelFilter={channelFilter}
+          uniqueChannelIndices={uniqueChannelIndices}
+          statusFilter={statusFilter}
+          statusCounts={statusCounts}
+          isDownloading={isDownloading}
+          downloadsLength={downloads.length}
+          pendingCount={pendingCount}
+          downloadingCount={downloadingCount}
+          completedCount={completedCount}
+          errorCount={errorCount}
+          selectedForRetry={selectedForRetry}
+          selectAllCompleted={selectAllCompleted}
+          selectAllCompletedRef={selectAllCompletedRef}
+          onChannelFilterChange={setChannelFilter}
+          onStatusFilterChange={setStatusFilter}
+          onViewFilterChange={setViewFilter}
+          viewFilter={viewFilter}
+          viewCounts={viewCounts}
+          onRemoveItem={handleRemoveItem}
+          onMoveUp={handleMoveUp}
+          onMoveDown={handleMoveDown}
+          onToggleSelectItem={handleToggleRetrySelection}
+          onSelectAllCompleted={handleSelectAllCompleted}
+          onRetrySelected={handleRetrySelected}
+          onClearSelection={() => {
+            setSelectedForRetry(new Set())
+            setSelectAllCompleted(false)
+          }}
+        />
 
-            {/* Video List */}
-            <VideoListSection
-              videoList={getVideoList()}
-              filteredList={filteredVideoList}
-              hasScannedVideos={hasScannedVideos}
-              channelFilter={channelFilter}
-              uniqueChannelIndices={uniqueChannelIndices}
-              statusFilter={statusFilter}
-              statusCounts={statusCounts}
-              isDownloading={isDownloading}
-              downloadsLength={downloads.length}
-              pendingCount={pendingCount}
-              downloadingCount={downloadingCount}
-              completedCount={completedCount}
-              errorCount={errorCount}
-              selectedForRetry={selectedForRetry}
-              selectAllCompleted={selectAllCompleted}
-              selectAllCompletedRef={selectAllCompletedRef}
-              onChannelFilterChange={setChannelFilter}
-              onStatusFilterChange={setStatusFilter}
-              onViewFilterChange={setViewFilter}
-              viewFilter={viewFilter}
-              viewCounts={viewCounts}
-              onRemoveItem={handleRemoveItem}
-              onMoveUp={handleMoveUp}
-              onMoveDown={handleMoveDown}
-              onToggleSelectItem={handleToggleRetrySelection}
-              onSelectAllCompleted={handleSelectAllCompleted}
-              onRetrySelected={handleRetrySelected}
-              onClearSelection={() => {
-                setSelectedForRetry(new Set())
-                setSelectAllCompleted(false)
-              }}
-            />
-
-            {/* Action Buttons */}
-            <ActionButtons
-              pendingCount={pendingCount}
-              filteredPendingCount={filteredVideoList.filter(v => v.status === 'pending').length}
-              viewFilter={viewFilter}
-              filteredList={filteredVideoList}
-              hasScannedVideos={hasScannedVideos}
-              isDownloading={isDownloading}
-              onClearPending={handleClearPending}
-              onStartDownload={handleStartDownload}
-              onStopAll={handleStopAll}
-              onDownloadFiltered={handleDownloadFiltered}
-            />
-          </>
+        {/* Action Buttons */}
+        <ActionButtons
+          pendingCount={pendingCount}
+          filteredPendingCount={filteredVideoList.filter(v => v.status === 'pending').length}
+          viewFilter={viewFilter}
+          filteredList={filteredVideoList}
+          hasScannedVideos={hasScannedVideos}
+          isDownloading={isDownloading}
+          onClearPending={handleClearPending}
+          onStartDownload={handleStartDownload}
+          onStopAll={handleStopAll}
+          onDownloadFiltered={handleDownloadFiltered}
+        />
 
         {/* Footer */}
         <div className="border-t border-slate-700 pt-4 mt-2">
