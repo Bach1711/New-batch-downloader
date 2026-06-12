@@ -2484,6 +2484,13 @@ func getYTDLPath() (string, error) {
 	return "", fmt.Errorf("yt-dlp not found. Please ensure yt-dlp.exe is in the same folder as the application: %s", appDir)
 }
 
+// runYTDL creates an exec.Cmd with CREATE_NO_WINDOW set so yt-dlp windows don't appear.
+func runYTDL(path string, args ...string) *exec.Cmd {
+	cmd := exec.Command(path, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd
+}
+
 // extractBundledBinary - Extract embedded binary to AppData directory
 func extractBundledBinary(binaryName string) (string, error) {
 	appDataDir := GetAppDataDir()
@@ -2518,7 +2525,7 @@ func extractBundledBinary(binaryName string) (string, error) {
 func ensureYTDL() error {
 	path, err := getYTDLPath()
 	if err == nil && path != "" {
-		cmd := exec.Command(path, "--version")
+		cmd := runYTDL(path, "--version")
 		if err := cmd.Run(); err == nil {
 			return nil
 		}
@@ -3124,7 +3131,7 @@ func (a *App) GetChannelVideos(channelURL string) []string {
 
 		args = append(args, channelURL)
 
-		cmd := exec.Command(ytDlpPath, args...)
+		cmd := runYTDL(ytDlpPath, args...)
 		output, err := cmd.CombinedOutput()
 
 		if err == nil && len(output) > 0 {
@@ -3160,7 +3167,7 @@ func (a *App) GetChannelVideos(channelURL string) []string {
 
 		args = append(args, channelURL)
 
-		cmd := exec.Command(ytDlpPath, args...)
+		cmd := runYTDL(ytDlpPath, args...)
 		output, err := cmd.CombinedOutput()
 
 		if err == nil && len(output) > 0 {
@@ -3189,7 +3196,8 @@ func (a *App) GetChannelVideos(channelURL string) []string {
 	}
 	singleArgs = append(singleArgs, channelURL)
 
-	singleCmd := exec.Command(ytDlpPath, singleArgs...)
+	var singleCmd *exec.Cmd
+	singleCmd = runYTDL(ytDlpPath, singleArgs...)
 	singleOutput, singleErr := singleCmd.CombinedOutput()
 
 	if singleErr == nil && len(singleOutput) > 0 {
@@ -3228,7 +3236,8 @@ func (a *App) GetChannelVideos(channelURL string) []string {
 	}
 	altArgs = append(altArgs, channelURL)
 
-	altCmd := exec.Command(ytDlpPath, altArgs...)
+	var altCmd *exec.Cmd
+	altCmd = runYTDL(ytDlpPath, altArgs...)
 	altOutput, altErr := altCmd.CombinedOutput()
 
 	if altErr == nil && len(altOutput) > 0 {
@@ -3729,7 +3738,7 @@ func (a *App) DownloadVideoWithQuality(url string, outputDir string, quality str
 		// TikTok formats ending in -1 have audio muxed in
 		outputTemplate := subFolder + "_" + fmt.Sprintf("%05d", videoNum) + ".%(ext)s"
 		
-		cmd = exec.Command(ytDlpPath,
+		cmd = runYTDL(ytDlpPath,
 			"--no-check-certificate",
 			"--no-playlist",
 			"--format", "best",
@@ -3744,7 +3753,7 @@ func (a *App) DownloadVideoWithQuality(url string, outputDir string, quality str
 		// Use simple string concatenation to preserve %(ext)s for yt-dlp
 		outputTemplate := subFolder + "_" + fmt.Sprintf("%05d", videoNum) + ".%(ext)s"
 		// Simple format for these platforms
-		cmd = exec.Command(ytDlpPath,
+		cmd = runYTDL(ytDlpPath,
 			"--no-check-certificate",
 			"--no-playlist",
 			"-f", "best",
@@ -3758,7 +3767,7 @@ func (a *App) DownloadVideoWithQuality(url string, outputDir string, quality str
 		// Use simple string concatenation to preserve %(ext)s for yt-dlp
 		outputTemplate := subFolder + "_" + fmt.Sprintf("%05d", videoNum) + ".%(ext)s"
 		// YouTube and other platforms
-		cmd = exec.Command(ytDlpPath,
+		cmd = runYTDL(ytDlpPath,
 			"--no-check-certificate",
 			"--no-playlist",
 			"-f", "bestvideo+bestaudio/best",
@@ -5297,7 +5306,8 @@ type VideoMetadata struct {
 	Duration  int64  `json:"duration"`
 }
 
-// GetChannelVideosWithDetails fetches video URLs and metadata including view count
+// GetChannelVideosWithDetails fetches video URLs and metadata including view count.
+// Uses a two-step approach: first get video IDs quickly, then fetch full metadata in parallel.
 func (a *App) GetChannelVideosWithDetails(channelURL string) ([]VideoMetadata, error) {
 	channelURL = strings.TrimSpace(channelURL)
 	if channelURL == "" {
@@ -5316,27 +5326,120 @@ func (a *App) GetChannelVideosWithDetails(channelURL string) ([]VideoMetadata, e
 
 	platform := getPlatformName(channelURL)
 
+	// Step 1: Get all video IDs quickly using flat-playlist + print id
+	fmt.Printf("[GetChannelVideosWithDetails] Step 1: Fetching video IDs from %s\n", channelURL)
+	idArgs := []string{
+		"--flat-playlist",
+		"--print", "%(id)s",
+		"--no-warnings",
+		"--no-check-certificate",
+		"--playlist-end", "5000",
+	}
+	idArgs = append(idArgs, channelURL)
+
+	idCmd := runYTDL(ytDlpPath, idArgs...)
+	idOutput, idErr := idCmd.CombinedOutput()
+	if idErr != nil {
+		fmt.Printf("GetChannelVideosWithDetails: yt-dlp ID fetch error: %v\nOutput: %s\n", idErr, string(idOutput))
+		return []VideoMetadata{}, fmt.Errorf("yt-dlp error: %v", idErr)
+	}
+
+	// Parse video IDs
+	rawIDs := strings.Split(strings.TrimSpace(string(idOutput)), "\n")
+	var videoIDs []string
+	seen := make(map[string]bool)
+	for _, line := range rawIDs {
+		id := strings.TrimSpace(line)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			videoIDs = append(videoIDs, id)
+		}
+	}
+	fmt.Printf("[GetChannelVideosWithDetails] Found %d video IDs\n", len(videoIDs))
+
+	if len(videoIDs) == 0 {
+		return []VideoMetadata{}, nil
+	}
+
+	// Step 2: Build video URLs
+	var videoURLs []string
+	switch platform {
+	case "YouTube":
+		for _, id := range videoIDs {
+			videoURLs = append(videoURLs, "https://www.youtube.com/watch?v="+id)
+		}
+	case "TikTok":
+		for _, id := range videoIDs {
+			videoURLs = append(videoURLs, "https://www.tiktok.com/@/video/"+id)
+		}
+	default:
+		for _, id := range videoIDs {
+			videoURLs = append(videoURLs, "https://www.youtube.com/watch?v="+id)
+		}
+	}
+
+	// Step 3: Fetch full metadata in parallel batches
+	metadataChan := make(chan VideoMetadata, len(videoURLs))
+	errChan := make(chan error, len(videoURLs))
+	sem := make(chan struct{}, 8) // 8 concurrent workers
+
+	var wg sync.WaitGroup
+	for i, videoURL := range videoURLs {
+		wg.Add(1)
+		go func(idx int, url string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			meta := a.fetchVideoMetadata(ytDlpPath, url, platform)
+			metadataChan <- meta
+		}(i, videoURL)
+	}
+
+	// Close channels when done
+	go func() {
+		wg.Wait()
+		close(metadataChan)
+		close(errChan)
+	}()
+
+	var results []VideoMetadata
+	for meta := range metadataChan {
+		if meta.URL != "" {
+			results = append(results, meta)
+		}
+	}
+
+	fmt.Printf("[GetChannelVideosWithDetails] Got metadata for %d videos\n", len(results))
+	return results, nil
+}
+
+// fetchVideoMetadata fetches full metadata for a single video URL using yt-dlp --no-playlist
+func (a *App) fetchVideoMetadata(ytDlpPath, videoURL, platform string) VideoMetadata {
 	args := []string{
 		"--dump-json",
 		"--no-warnings",
 		"--no-check-certificate",
-		"--playlist-end", "5000",
-		"--flat-playlist",
+		"--no-playlist",
 	}
-
 	if platform == "TikTok" {
 		args = append(args, "--geo-bypass", "--geo-bypass-country", "US")
 	}
-	args = append(args, channelURL)
+	args = append(args, videoURL)
 
-	cmd := exec.Command(ytDlpPath, args...)
+	cmd := runYTDL(ytDlpPath, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		fmt.Printf("GetChannelVideosWithDetails: yt-dlp error: %v\nOutput: %s\n", err, string(output))
-		return []VideoMetadata{}, fmt.Errorf("yt-dlp error: %v", err)
+		// Silently skip failed fetches
+		return VideoMetadata{}
 	}
 
-	return parseVideoMetadata(output, platform)
+	metas, parseErr := parseVideoMetadata(output, platform)
+	if parseErr != nil || len(metas) == 0 {
+		return VideoMetadata{}
+	}
+	return metas[0]
 }
 
 // extractViewCount extracts view count from a yt-dlp JSON entry, trying multiple field names per platform.

@@ -848,12 +848,9 @@ function App() {
       return
     }
 
-    const lower = threshold * 0.7
-    const upper = threshold * 1.3
-
     const videosToDownload = scannedVideos.filter(v => {
       if (v.viewCount === undefined || v.viewCount <= 0) return false
-      return v.viewCount >= lower && v.viewCount <= upper
+      return v.viewCount >= threshold
     })
 
     if (videosToDownload.length === 0) {
@@ -1364,7 +1361,9 @@ function App() {
       return
     }
 
-    const videoList = hasScannedVideos ? scannedVideos : downloads
+    const videoList = viewFilter !== null && viewFilter > 0
+      ? scannedVideos.filter(v => v.viewCount !== undefined && v.viewCount >= viewFilter)
+      : (hasScannedVideos ? scannedVideos : downloads)
     if (videoList.length === 0) {
       toast.error('Vui lòng thêm ít nhất một link video')
       return
@@ -1507,8 +1506,12 @@ function App() {
     }
   }
 
-  // Computed values - use scannedVideos when hasScannedVideos is true
-  const videoList = hasScannedVideos ? scannedVideos : downloads
+  // Computed values - use scannedVideos when hasScannedVideos is true, respect viewFilter
+  const videoList = hasScannedVideos
+    ? (viewFilter !== null && viewFilter > 0
+      ? scannedVideos.filter(v => v.viewCount !== undefined && v.viewCount >= viewFilter)
+      : scannedVideos)
+    : downloads
   const completedCount = videoList.filter(d => d.status === 'completed').length
   const downloadingCount = videoList.filter(d => d.status === 'downloading').length
   const errorCount = videoList.filter(d => d.status === 'error').length
@@ -1529,13 +1532,10 @@ function App() {
       filtered = filtered.filter(v => v.status === statusFilter)
     }
 
-    // Lọc theo view count (xấp xỉ ±30%)
+    // Lọc theo view count: giữ lại video có lượt xem >= số tối thiểu
     if (viewFilter !== null && viewFilter > 0) {
-      const lower = viewFilter * 0.7
-      const upper = viewFilter * 1.3
       filtered = filtered.filter(v => {
-        if (v.viewCount === undefined || v.viewCount <= 0) return false
-        return v.viewCount >= lower && v.viewCount <= upper
+        return v.viewCount !== undefined && v.viewCount > 0 && v.viewCount >= viewFilter
       })
     }
 
@@ -2520,7 +2520,7 @@ function ViewFilterDropdown({
   const [isOpen, setIsOpen] = useState(false)
 
   const handleApply = () => {
-    const num = parseInt(inputValue.replace(/,/g, ''), 10)
+    const num = parseInt(inputValue.replace(/[.,]/g, ''), 10)
     if (!isNaN(num) && num > 0) {
       onViewFilterChange(num)
       setIsOpen(false)
@@ -2537,10 +2537,8 @@ function ViewFilterDropdown({
     return val.toLocaleString('vi-VN')
   }
 
-  const getRangeLabel = (val: number) => {
-    const lower = Math.round(val * 0.7)
-    const upper = Math.round(val * 1.3)
-    return `${formatLabel(lower)} - ${formatLabel(upper)}`
+  const getMinViewLabel = (val: number) => {
+    return `${formatLabel(val)}+`
   }
 
   return (
@@ -2561,12 +2559,12 @@ function ViewFilterDropdown({
       </button>
 
       {isOpen && (
-        <div className="absolute top-full left-0 mt-1 w-64 bg-slate-800 border border-slate-600 rounded-xl shadow-xl z-50 p-4">
+        <div className="absolute top-full left-0 mt-1 w-72 bg-slate-800 border border-slate-600 rounded-xl shadow-xl z-50 p-4">
           <div className="text-sm text-slate-400 mb-3 leading-relaxed">
-            Nhập số lượt xem để lọc video xấp xỉ ±30%.
+            Nhập số lượt xem tối thiểu.
             <br />
             <span className="text-slate-500 text-xs">
-              Ví dụ: 50000 sẽ lọc video có lượt xem từ 35000 - 65000.
+              Ví dụ: 50000 sẽ giữ lại video có lượt xem từ 50000 trở lên.
             </span>
           </div>
 
@@ -2588,7 +2586,7 @@ function ViewFilterDropdown({
 
           {viewFilter !== null && (
             <div className="text-xs text-cyan-400 mb-3 px-2 py-1.5 bg-cyan-500/10 rounded-lg">
-              Đang lọc: {getRangeLabel(viewFilter)} view ({viewCounts.hasView} video có dữ liệu)
+              Đang lọc: ≥ {getMinViewLabel(viewFilter)} view ({viewCounts.hasView} video có dữ liệu)
             </div>
           )}
 

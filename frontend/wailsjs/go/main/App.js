@@ -18,6 +18,10 @@ export function CheckAndLoadPausedSession(arg1) {
   return window['go']['main']['App']['CheckAndLoadPausedSession'](arg1);
 }
 
+export function CheckForUpdate() {
+  return window['go']['main']['App']['CheckForUpdate']();
+}
+
 export function ClearQueue() {
   return window['go']['main']['App']['ClearQueue']();
 }
@@ -38,6 +42,10 @@ export function CreateSession(arg1, arg2, arg3) {
   return window['go']['main']['App']['CreateSession'](arg1, arg2, arg3);
 }
 
+export function DownloadUpdate(arg1) {
+  return window['go']['main']['App']['DownloadUpdate'](arg1);
+}
+
 export function DownloadVideoDirect(arg1, arg2, arg3) {
   return window['go']['main']['App']['DownloadVideoDirect'](arg1, arg2, arg3);
 }
@@ -54,8 +62,16 @@ export function GetChannelVideos(arg1) {
   return window['go']['main']['App']['GetChannelVideos'](arg1);
 }
 
+export function GetChannelVideosWithDetails(arg1) {
+  return window['go']['main']['App']['GetChannelVideosWithDetails'](arg1);
+}
+
 export function GetCurrentSession() {
   return window['go']['main']['App']['GetCurrentSession']();
+}
+
+export function GetCurrentVersion() {
+  return window['go']['main']['App']['GetCurrentVersion']();
 }
 
 export function GetLastSessionInfo() {
