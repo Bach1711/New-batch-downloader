@@ -30,6 +30,8 @@ export function DownloadVideoDirect(arg1:string,arg2:string,arg3:string):Promise
 
 export function DownloadVideoWithQuality(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function FetchVideoMetadata(arg1:string):Promise<Record<string, any>>;
+
 export function GetActiveJobs():Promise<Array<number>>;
 
 export function GetChannelVideos(arg1:string):Promise<Array<string>>;
@@ -99,6 +101,8 @@ export function StopDownload():Promise<void>;
 export function StopSequentialQueue():Promise<void>;
 
 export function StopSession():Promise<void>;
+
+export function UpdateBatchVideoStatus(arg1:Array<Record<string, any>>):Promise<Record<string, any>>;
 
 export function UpdateChannelStatus(arg1:number,arg2:string,arg3:number,arg4:string):Promise<void>;
 

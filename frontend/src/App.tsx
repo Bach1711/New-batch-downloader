@@ -92,6 +92,20 @@ function App() {
   // Ref to track if cycling should stop (set when user clicks stop)
   const stopCyclingRef = useRef(false)
 
+  // Refs for beforeunload handler to access latest state without dependency array
+  const isDownloadingRef = useRef(false)
+  const isChannelCyclingRef = useRef(false)
+  const currentSessionRef = useRef<{
+    sessionID: string
+    sessionDir: string
+    totalChannels: number
+    currentIndex: number
+    isRunning: boolean
+    isCompleted: boolean
+    channels: any[]
+  } | null>(null)
+  const downloadsRef = useRef<DownloadItem[]>([])
+
   // Ref for hasScannedVideos to avoid stale closure in event listeners
   const hasScannedVideosRef = useRef(false)
 
@@ -105,6 +119,37 @@ function App() {
     selectAllCompletedRef.current = selectAllCompleted
     setSelectAllCompletedRender(selectAllCompleted)
   }, [selectAllCompleted])
+
+  // Keep state refs in sync for beforeunload handler
+  useEffect(() => { isDownloadingRef.current = isDownloading }, [isDownloading])
+  useEffect(() => { isChannelCyclingRef.current = isChannelCycling }, [isChannelCycling])
+  useEffect(() => { currentSessionRef.current = currentSession }, [currentSession])
+  useEffect(() => { downloadsRef.current = downloads }, [downloads])
+  useEffect(() => { hasScannedVideosRef.current = hasScannedVideos }, [hasScannedVideos])
+
+  // Save session before window closes
+  useEffect(() => {
+    const handleBeforeUnload = async (e: BeforeUnloadEvent) => {
+      if (isDownloadingRef.current || isChannelCyclingRef.current) {
+        e.preventDefault()
+        e.returnValue = ''
+        try {
+          await WailsApp.StopDownload()
+          stopCyclingRef.current = true
+          const activeList = hasScannedVideosRef.current ? scannedVideos : downloads
+          if (activeList.length > 0) {
+            const videosToUpdate = activeList.map(v => ({
+              url: v.url,
+              status: v.status === 'downloading' ? 'pending' : v.status
+            }))
+            await WailsApp.UpdateBatchVideoStatus(videosToUpdate)
+          }
+        } catch (_) {}
+      }
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [])
 
   useEffect(() => {
     EventsOn('download-progress', (data: any) => {
@@ -420,7 +465,7 @@ function App() {
     }
   }
 
-  const handleAddUrls = (text: string) => {
+  const handleAddUrls = async (text: string) => {
     const lines = text.split('\n').filter(line => {
       const trimmed = line.trim()
       return trimmed && (trimmed.startsWith('http://') || trimmed.startsWith('https://'))
@@ -444,20 +489,44 @@ function App() {
       ...validatedUrls.filter(l => !isTikTokUrl(l.trim()))
     ]
 
+    if (prioritized.length === 0) return
+
     // Clear scannedVideos when adding URLs manually to avoid confusion
     setScannedVideos([])
-    const newItems = prioritized.map((line, idx) => ({
-      id: nextId + idx,
-      url: line,
+
+    // Capture startId so background fetch closures match the right items
+    const startId = nextId
+
+    // Create items immediately with pending state
+    const newItems: DownloadItem[] = prioritized.map((url, idx) => ({
+      id: startId + idx,
+      url,
       progress: 0,
       status: 'pending' as const,
-      platform: getDomain(line),
+      platform: getDomain(url),
       date: new Date().toISOString()
     }))
 
     setNextId(prev => prev + prioritized.length)
     setDownloads(prev => [...prev, ...newItems])
     toast.success(`Đã thêm ${prioritized.length} link`)
+
+    // Fetch metadata for each URL in background (parallel)
+    prioritized.forEach((url, idx) => {
+      WailsApp.FetchVideoMetadata(url).then(result => {
+        if (result && result.success && result.title) {
+          setDownloads(prev =>
+            prev.map(item =>
+              item.id === startId + idx
+                ? { ...item, title: String(result.title ?? ''), viewCount: Number(result.viewCount ?? 0) }
+                : item
+            )
+          )
+        }
+      }).catch(() => {
+        // Silently ignore metadata fetch errors
+      })
+    })
   }
 
   const handleImportLink = () => txtInputRef.current?.click()
@@ -673,6 +742,7 @@ function App() {
                   platform: getDomain(videoUrl),
                   username: getUsernameFromUrl(channelUrl),
                   videoURL: videoUrl,
+                  title: meta?.title ?? '',
                   viewCount: String(meta?.viewCount ?? 0)
                 }
               })
@@ -1166,6 +1236,28 @@ function App() {
     toast.info(`Đã thêm ${selected.size} video vào danh sách chờ tải lại`)
   }
 
+  // Get video list - moved up for use in handleSelectAllCompleted
+  const getVideoList = () => hasScannedVideos ? scannedVideos : downloads
+
+  const getFilteredVideoList = () => {
+    const list = getVideoList()
+    let filtered = channelFilter !== null
+      ? list.filter(v => v.channelIndex === channelFilter)
+      : list
+
+    if (statusFilter !== 'all') {
+      filtered = filtered.filter(v => v.status === statusFilter)
+    }
+
+    if (viewFilter !== null && viewFilter > 0) {
+      filtered = filtered.filter(v =>
+        v.viewCount !== undefined && v.viewCount > 0 && v.viewCount >= viewFilter
+      )
+    }
+
+    return filtered
+  }
+
   // Handle select all completed/error videos
   const handleSelectAllCompleted = (checked: boolean) => {
     setSelectAllCompleted(checked)
@@ -1192,10 +1284,10 @@ function App() {
       } else {
         newSet.add(id)
       }
-      // Update selectAllCompleted state
-      const list = hasScannedVideos ? scannedVideos : downloads
-      const targetStatuses = ['completed', 'error']
-      const targetIds = new Set(list.filter(v => targetStatuses.includes(v.status)).map(v => v.id))
+      // Update selectAllCompleted state - use filtered list for consistency
+      const targetIds = new Set(
+        getFilteredVideoList().filter(v => ['completed', 'error'].includes(v.status)).map(v => v.id)
+      )
       setSelectAllCompleted(targetIds.size > 0 && [...targetIds].every(id => newSet.has(id)))
       return newSet
     })
@@ -1246,36 +1338,36 @@ function App() {
 
   const handleStopAll = async () => {
     try {
-      // Gọi StopDownload() - sử dụng Context Cancellation để kill tiến trình tức thì
       await WailsApp.StopDownload()
     } catch (e) {
       console.error('StopDownload error:', e)
     }
-    // Đặt cờ dừng để ngăn chuyển sang kênh tiếp theo
     stopCyclingRef.current = true
     setIsDownloading(false)
     setIsChannelCycling(false)
-    
-    // Lưu trạng thái session ngay lập tức khi dừng
-    if (currentSession?.sessionDir && downloads.length > 0) {
+
+    // Cập nhật trạng thái session - chuyển downloading -> pending trên file CSV đang dùng
+    const activeList = hasScannedVideos ? scannedVideos : downloads
+    if (activeList.length > 0) {
       try {
-        // Chuyển đổi downloads thành định dạng phù hợp
-        const videosToSave = downloads.map(v => ({
-          channelUrl: v.channelUrl || '',
-          platform: v.platform || '',
+        const videosToUpdate = activeList.map(v => ({
           url: v.url,
-          status: v.status
+          status: v.status === 'downloading' ? 'pending' : v.status
         }))
-        const savedFile = await WailsApp.SaveCurrentSessionState(currentSession.sessionDir, videosToSave)
-        if (savedFile) {
-          console.log('[STOP] Đã lưu trạng thái vào:', savedFile)
-        }
+        await WailsApp.UpdateBatchVideoStatus(videosToUpdate)
       } catch (e) {
-        console.error('SaveCurrentSessionState error:', e)
+        console.error('UpdateBatchVideoStatus error:', e)
       }
     }
-    
-    // Đặt lại trạng thái thành pending (vì chưa tải thực sự)
+
+    // Đặt lại trạng thái downloading -> pending trên danh sách đang active
+    if (hasScannedVideos) {
+      setScannedVideos(prev => prev.map(item =>
+        item.status === 'downloading'
+          ? { ...item, status: 'pending', progress: 0 }
+          : item
+      ))
+    }
     setDownloads(prev => prev.map(item =>
       item.status === 'downloading'
         ? { ...item, status: 'pending', progress: 0 }
@@ -1479,30 +1571,6 @@ function App() {
   const errorCount = videoList.filter(d => d.status === 'error').length
   const pendingCount = videoList.filter(d => d.status === 'pending').length
   const resumableCount = videoList.filter(d => d.status === 'pending' || d.status === 'stopped').length
-
-  // Get filtered video list
-  const getVideoList = () => hasScannedVideos ? scannedVideos : downloads
-
-  const getFilteredVideoList = () => {
-    const list = getVideoList()
-    let filtered = channelFilter !== null
-      ? list.filter(v => v.channelIndex === channelFilter)
-      : list
-
-    // Lọc theo status
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(v => v.status === statusFilter)
-    }
-
-    // Lọc theo view count: giữ lại video có lượt xem >= số tối thiểu
-    if (viewFilter !== null && viewFilter > 0) {
-      filtered = filtered.filter(v => {
-        return v.viewCount !== undefined && v.viewCount > 0 && v.viewCount >= viewFilter
-      })
-    }
-
-    return filtered
-  }
 
   const filteredVideoList = getFilteredVideoList()
 
@@ -2252,7 +2320,7 @@ function QuickAddSection({
   onAddUrls
 }: {
   isDownloading: boolean
-  onAddUrls: (text: string) => void
+  onAddUrls: (text: string) => void | Promise<void>
 }) {
   return (
     <div className="bg-slate-800/80 backdrop-blur rounded-2xl p-5 shadow-xl border border-slate-700">

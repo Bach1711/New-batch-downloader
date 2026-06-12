@@ -58,6 +58,10 @@ export function DownloadVideoWithQuality(arg1, arg2, arg3) {
   return window['go']['main']['App']['DownloadVideoWithQuality'](arg1, arg2, arg3);
 }
 
+export function FetchVideoMetadata(arg1) {
+  return window['go']['main']['App']['FetchVideoMetadata'](arg1);
+}
+
 export function GetActiveJobs() {
   return window['go']['main']['App']['GetActiveJobs']();
 }
@@ -196,6 +200,10 @@ export function StopSequentialQueue() {
 
 export function StopSession() {
   return window['go']['main']['App']['StopSession']();
+}
+
+export function UpdateBatchVideoStatus(arg1) {
+  return window['go']['main']['App']['UpdateBatchVideoStatus'](arg1);
 }
 
 export function UpdateChannelStatus(arg1, arg2, arg3, arg4) {

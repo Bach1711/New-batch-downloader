@@ -1,0 +1,2 @@
+df6e8225e94e019a70f3b6a8e6792e2d24a5574a5f30d717654d6a6434ec01d7  *MASYS.video.downloader.exe
+2f7947ccf1f035efc6c56258a8318ed6d6c0e5ea89e81e59ab39f6e27fcd8dd1  *MASYS.video.downloader-setup.exe

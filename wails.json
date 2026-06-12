@@ -11,7 +11,7 @@
     "name": "",
     "email": ""
   },
-  "version": "1.0.7",
+  "version": "1.0.8",
   "nsis": {
     "displayLanguageSelector": true,
     "installerIcon": "build/appicon.ico",

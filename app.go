@@ -202,6 +202,7 @@ type SessionRecord struct {
 	Platform     string
 	Username     string
 	VideoURL     string
+	Title        string
 	View        int64
 	Status       string // pending, success, error
 	ErrorMessage string
@@ -706,7 +707,7 @@ func InitSessionCSV(outputDir string) (string, error) {
 	fmt.Printf("[SESSION] Tạo file tại: %s\n", absoluteFilePath)
 
 	// Tạo file với header
-	header := "Channel_URL,Platform,Username,Video_URL,View,Status,Error_Message\n"
+	header := "Channel_URL,Platform,Username,Video_URL,Title,View,Status,Error_Message\n"
 	if err := os.WriteFile(absoluteFilePath, []byte(header), 0644); err != nil {
 		return "", fmt.Errorf("không thể tạo file session: %w", err)
 	}
@@ -725,7 +726,7 @@ func InitSessionCSV(outputDir string) (string, error) {
 }
 
 // AddVideoToSession - Thêm video vào file CSV (khi quét kênh xong)
-func AddVideoToSession(channelURL, platform, username, videoURL string, viewCount int64) error {
+func AddVideoToSession(channelURL, platform, username, videoURL, title string, viewCount int64) error {
 	sessionFileMutex.Lock()
 	defer sessionFileMutex.Unlock()
 
@@ -741,11 +742,12 @@ func AddVideoToSession(channelURL, platform, username, videoURL string, viewCoun
 	defer f.Close()
 
 	// Format CSV row
-	row := fmt.Sprintf("%s,%s,%s,%s,%d,%s,%s\n",
+	row := fmt.Sprintf("%s,%s,%s,%s,%s,%d,%s,%s\n",
 		escapeCSV(channelURL),
 		escapeCSV(platform),
 		escapeCSV(username),
 		escapeCSV(videoURL),
+		escapeCSV(title),
 		viewCount,
 		"pending",
 		"")
@@ -757,6 +759,7 @@ func AddVideoToSession(channelURL, platform, username, videoURL string, viewCoun
 		Platform:     platform,
 		Username:     username,
 		VideoURL:     videoURL,
+		Title:        title,
 		View:        viewCount,
 		Status:       "pending",
 		ErrorMessage: "",
@@ -783,6 +786,7 @@ func (a *App) AddVideosToSession(videos []map[string]string) map[string]interfac
 		platform := v["platform"]
 		username := v["username"]
 		videoURL := v["videoURL"]
+		title := v["title"]
 		viewCountStr := v["viewCount"]
 		var viewCount int64
 		if viewCountStr != "" {
@@ -801,11 +805,12 @@ func (a *App) AddVideosToSession(videos []map[string]string) map[string]interfac
 			continue
 		}
 
-		row := fmt.Sprintf("%s,%s,%s,%s,%d,%s,%s\n",
+		row := fmt.Sprintf("%s,%s,%s,%s,%s,%d,%s,%s\n",
 			escapeCSV(channelURL),
 			escapeCSV(platform),
 			escapeCSV(username),
 			escapeCSV(videoURL),
+			escapeCSV(title),
 			viewCount,
 			"pending",
 			"")
@@ -817,6 +822,7 @@ func (a *App) AddVideosToSession(videos []map[string]string) map[string]interfac
 			Platform:     platform,
 			Username:     username,
 			VideoURL:     videoURL,
+			Title:        title,
 			View:        viewCount,
 			Status:       "pending",
 			ErrorMessage: "",
@@ -1204,6 +1210,69 @@ func UpdateVideoStatus(videoURL, newStatus, errorMsg string) error {
 	return nil
 }
 
+// UpdateBatchVideoStatus - Cập nhật status cho nhiều video cùng lúc (chỉ ghi file 1 lần)
+func (a *App) UpdateBatchVideoStatus(videos []map[string]interface{}) map[string]interface{} {
+	sessionFileMutex.Lock()
+	defer sessionFileMutex.Unlock()
+
+	if globalSession == nil || globalSession.filePath == "" {
+		return map[string]interface{}{"success": false, "error": "Khong co session dang hoat dong"}
+	}
+
+	content, err := os.ReadFile(globalSession.filePath)
+	if err != nil {
+		return map[string]interface{}{"success": false, "error": err.Error()}
+	}
+
+	lines := strings.Split(string(content), "\n")
+	updated := 0
+
+	for _, v := range videos {
+		videoURL, _ := v["url"].(string)
+		newStatus, _ := v["status"].(string)
+		errorMsg, _ := v["error"].(string)
+		if videoURL == "" || newStatus == "" {
+			continue
+		}
+
+		trimmedVideoURL := strings.TrimSpace(videoURL)
+		normalizedInputURL := normalizeURL(trimmedVideoURL)
+
+		for i, line := range lines {
+			if i == 0 || strings.TrimSpace(line) == "" {
+				continue
+			}
+			cols := parseCSVLine(line)
+			if len(cols) >= 4 {
+				trimmedColURL := strings.TrimSpace(cols[3])
+				normalizedColURL := normalizeURL(trimmedColURL)
+				if trimmedColURL == trimmedVideoURL || normalizedColURL == normalizedInputURL {
+					lines[i] = fmt.Sprintf("%s,%s,%s,%s,%s,%s,%s",
+						escapeCSV(cols[0]),
+						escapeCSV(cols[1]),
+						escapeCSV(cols[2]),
+						escapeCSV(cols[3]),
+						cols[4],
+						newStatus,
+						escapeCSV(errorMsg))
+					updated++
+					break
+				}
+			}
+		}
+	}
+
+	if updated > 0 {
+		newContent := strings.Join(lines, "\n")
+		if err := os.WriteFile(globalSession.filePath, []byte(newContent), 0644); err != nil {
+			return map[string]interface{}{"success": false, "error": err.Error()}
+		}
+	}
+
+	fmt.Printf("[SESSION] UpdateBatchVideoStatus: da cap nhat %d video\n", updated)
+	return map[string]interface{}{"success": true, "updated": updated}
+}
+
 // LoadPendingSession - Khôi phục phiên chưa hoàn thành (auto-resume khi app khởi động)
 // Sử dụng tham số outputDir được truyền vào
 func LoadPendingSession(outputDir string) ([]SessionRecord, string, error) {
@@ -1386,31 +1455,49 @@ func (a *App) LoadLatestPendingSession() map[string]interface{} {
 			continue
 		}
 
-		// Đảm bảo đủ 7 cột (View là cột 5)
-		for len(row) < 7 {
+		// Đảm bảo đủ 8 cột (Title, View, Status, ErrorMessage)
+		for len(row) < 8 {
 			row = append(row, "")
 		}
 
-		// Detect format: nếu row[4] là valid status thì là format cũ (6 cột)
-		validStatuses := map[string]bool{
-			"pending": true, "completed": true, "error": true,
-			"downloading": true, "success": true, "failed": true, "stopped": true,
+		// Detect format: dựa vào số cột để xác định format
+		// Format mới (8 cột): ChannelURL,Platform,Username,VideoURL,Title,View,Status,ErrorMessage
+		// Format cũ có View (7 cột): ChannelURL,Platform,Username,VideoURL,View,Status,ErrorMessage
+		// Format cũ không View (6 cột): ChannelURL,Platform,Username,VideoURL,Status,ErrorMessage
+		var title string
+		var view int64
+		var status string
+		var errMsg string
+
+		switch len(row) {
+		case 6:
+			// Format cũ: 6 cột (không có View, không có Title)
+			view = 0
+			status = strings.TrimSpace(row[4])
+			errMsg = strings.TrimSpace(row[5])
+		case 7:
+			// Format cũ: 7 cột (có View, không có Title)
+			view = parseInt64Safe(row[4])
+			status = strings.TrimSpace(row[5])
+			errMsg = strings.TrimSpace(row[6])
+		default:
+			// Format mới: 8+ cột (có Title và View)
+			title = strings.TrimSpace(row[4])
+			view = parseInt64Safe(row[5])
+			status = strings.TrimSpace(row[6])
+			errMsg = strings.TrimSpace(row[7])
 		}
-		statusIdx, errorIdx := 5, 6
-		if validStatuses[strings.TrimSpace(row[4])] {
-			// Format cũ: no View column
-			statusIdx, errorIdx = 4, 5
-		}
-		status := strings.TrimSpace(row[statusIdx])
+
 		if status == "pending" {
 			pendingVideos = append(pendingVideos, SessionRecord{
 				ChannelURL:   strings.TrimSpace(row[0]),
 				Platform:     strings.TrimSpace(row[1]),
 				Username:     strings.TrimSpace(row[2]),
 				VideoURL:     strings.TrimSpace(row[3]),
-				View:         parseInt64Safe(row[4]),
+				Title:        title,
+				View:         view,
 				Status:       status,
-				ErrorMessage: strings.TrimSpace(row[errorIdx]),
+				ErrorMessage: errMsg,
 			})
 		}
 	}
@@ -1542,27 +1629,32 @@ func (a *App) ImportSessionCSV() map[string]interface{} {
 		totalVideos++
 
 		// Đảm bảo đủ 7 cột (ChannelURL, Platform, Username, VideoURL, View, Status, ErrorMessage)
-		for len(row) < 7 {
+		for len(row) < 8 {
 			row = append(row, "")
 		}
 
-		// Detect format: nếu row[5] là valid status thì là format mới (7 cột)
-		validStatuses := map[string]bool{
-			"pending": true, "completed": true, "error": true,
-			"downloading": true, "success": true, "failed": true, "stopped": true,
-		}
+		// Detect format based on column count
+		var title string
 		var view int64
 		var status, errMsg string
-		if validStatuses[strings.TrimSpace(row[5])] {
-			// Format mới: 7 cột với View ở cột 4
-			view = parseInt64Safe(row[4])
-			status = strings.TrimSpace(row[5])
-			errMsg = strings.TrimSpace(row[6])
-		} else {
-			// Format cũ: 6 cột không có View
+
+		switch len(row) {
+		case 6:
+			// Format cũ: 6 cột (không có View, không có Title)
 			view = 0
 			status = strings.TrimSpace(row[4])
 			errMsg = strings.TrimSpace(row[5])
+		case 7:
+			// Format cũ: 7 cột (có View, không có Title)
+			view = parseInt64Safe(row[4])
+			status = strings.TrimSpace(row[5])
+			errMsg = strings.TrimSpace(row[6])
+		default:
+			// Format mới: 8+ cột (có Title và View)
+			title = strings.TrimSpace(row[4])
+			view = parseInt64Safe(row[5])
+			status = strings.TrimSpace(row[6])
+			errMsg = strings.TrimSpace(row[7])
 		}
 
 		record := SessionRecord{
@@ -1570,6 +1662,7 @@ func (a *App) ImportSessionCSV() map[string]interface{} {
 			Platform:     strings.TrimSpace(row[1]),
 			Username:     strings.TrimSpace(row[2]),
 			VideoURL:     strings.TrimSpace(row[3]),
+			Title:        title,
 			View:         view,
 			Status:       status,
 			ErrorMessage: errMsg,
@@ -1648,20 +1741,38 @@ func parseCsvLine(line string) SessionRecord {
 	}
 	cols = append(cols, field.String())
 
-	if len(cols) < 7 {
-		for len(cols) < 7 {
+	if len(cols) < 8 {
+		for len(cols) < 8 {
 			cols = append(cols, "")
 		}
 	}
 
+	// Handle backward compatibility: old CSVs have 7 columns (no Title)
+	// Format: ChannelURL,Platform,Username,VideoURL,Title?,View?,Status,ErrorMessage
+	// If cols[4] looks like a status, it's old format (no Title column)
+	if cols[4] == "pending" || cols[4] == "success" || cols[4] == "error" || cols[4] == "downloading" {
+		// Old format: cols[4]=View, cols[5]=Status, cols[6]=ErrorMessage
+		return SessionRecord{
+			ChannelURL:   cols[0],
+			Platform:     cols[1],
+			Username:     cols[2],
+			VideoURL:     cols[3],
+			Title:        "",
+			View:        parseInt64Safe(cols[4]),
+			Status:       cols[5],
+			ErrorMessage: cols[6],
+		}
+	}
+	// New format: cols[4]=Title, cols[5]=View, cols[6]=Status, cols[7]=ErrorMessage
 	return SessionRecord{
 		ChannelURL:   cols[0],
 		Platform:     cols[1],
 		Username:     cols[2],
 		VideoURL:     cols[3],
-		View:        parseInt64Safe(cols[4]),
-		Status:       cols[5],
-		ErrorMessage: cols[6],
+		Title:        cols[4],
+		View:        parseInt64Safe(cols[5]),
+		Status:       cols[6],
+		ErrorMessage: cols[7],
 	}
 }
 
@@ -2116,7 +2227,7 @@ func (a *App) SaveCurrentSessionState(sessionDir string, videos []map[string]int
 	defer file.Close()
 
 	// Viết header - DÙNG CÙNG FORMAT VỚI InitSessionCSV
-	header := "Channel_URL,Platform,Username,Video_URL,Status,Error_Message\n"
+	header := "Channel_URL,Platform,Username,Video_URL,Title,View,Status,Error_Message\n"
 	file.WriteString(header)
 
 	// Viết từng video
@@ -2125,6 +2236,8 @@ func (a *App) SaveCurrentSessionState(sessionDir string, videos []map[string]int
 		platform := getString(v, "platform", "")
 		username := ""
 		videoURL := getString(v, "url", "")
+		title := getString(v, "title", "")
+		viewCount := int64(0)
 		status := getString(v, "status", "pending")
 		errorMsg := ""
 
@@ -2136,11 +2249,13 @@ func (a *App) SaveCurrentSessionState(sessionDir string, videos []map[string]int
 			status = "pending"
 		}
 
-		row := fmt.Sprintf("%s,%s,%s,%s,%s,%s\n",
+		row := fmt.Sprintf("%s,%s,%s,%s,%s,%d,%s,%s\n",
 			escapeCSV(channelURL),
 			escapeCSV(platform),
 			escapeCSV(username),
 			escapeCSV(videoURL),
+			escapeCSV(title),
+			viewCount,
 			escapeCSV(status),
 			escapeCSV(errorMsg),
 		)
@@ -5440,6 +5555,49 @@ func (a *App) fetchVideoMetadata(ytDlpPath, videoURL, platform string) VideoMeta
 		return VideoMetadata{}
 	}
 	return metas[0]
+}
+
+// FetchVideoMetadata - Wails-exposed function to fetch metadata for a single video URL.
+// Used by the Quick Add feature to get video titles.
+func (a *App) FetchVideoMetadata(url string) map[string]interface{} {
+	if err := ensureYTDL(); err != nil {
+		return map[string]interface{}{
+			"success": false,
+			"error":   err.Error(),
+		}
+	}
+
+	ytDlpPath, err := getYTDLPath()
+	if err != nil {
+		return map[string]interface{}{
+			"success": false,
+			"error":   "yt-dlp not found",
+		}
+	}
+
+	platform := getPlatformName(url)
+	meta := a.fetchVideoMetadata(ytDlpPath, url, platform)
+
+	if meta.URL == "" {
+		return map[string]interface{}{
+			"success":    false,
+			"error":       "Could not fetch video metadata",
+			"url":         url,
+			"platform":    platform,
+			"title":       "",
+			"viewCount":   0,
+			"duration":    0,
+		}
+	}
+
+	return map[string]interface{}{
+		"success":   true,
+		"url":       meta.URL,
+		"platform":  platform,
+		"title":     meta.Title,
+		"viewCount": meta.ViewCount,
+		"duration":  meta.Duration,
+	}
 }
 
 // extractViewCount extracts view count from a yt-dlp JSON entry, trying multiple field names per platform.
