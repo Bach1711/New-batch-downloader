@@ -471,46 +471,6 @@ function App() {
     if (txtInputRef.current) txtInputRef.current.value = ''
   }
 
-  // Import progress file and add to video list (not auto download)
-  const handleImportProgress = async () => {
-    if (!outputDir) {
-      toast.error('Vui lòng chọn thư mục lưu file trước')
-      return
-    }
-    try {
-      const txtPath = await WailsApp.OpenCSVFileDialog()
-      if (!txtPath) {
-        toast.info('Đã hủy chọn file')
-        return
-      }
-      const result = await WailsApp.ReadProgressFile(txtPath)
-      if (result[0] && !result[0].success && result[0].error) {
-        toast.error(result[0].error)
-        return
-      }
-      // Save progress file path for later update
-      setCurrentProgressFile(txtPath)
-      // Clear scanned videos when importing progress file to avoid confusion
-      setScannedVideos([])
-      // Add URLs to video list
-      const newVideos: DownloadItem[] = result.map((item: any, idx: number) => ({
-        id: Date.now() + idx,
-        url: item.url,
-        progress: 0,
-        status: 'pending' as const,
-        platform: getDomain(item.url),
-        channelIndex: 0,
-        channelUrl: '',
-        date: new Date().toISOString()
-      }))
-      setDownloads(newVideos)
-      toast.success(`Đã thêm ${newVideos.length} video vào danh sách. Nhấn "Tải" để bắt đầu.`)
-    } catch (e) {
-      console.error('Import error:', e)
-      toast.error('Lỗi khi import file')
-    }
-  }
-
   // Import Session CSV - khôi phục tất cả video từ file session
   const handleImportSession = async () => {
     try {
@@ -1638,7 +1598,6 @@ function App() {
           pendingCount={pendingCount}
           downloadsLength={downloads.length}
           onImportLink={handleImportLink}
-          onImportProgress={handleImportProgress}
           onClearCompleted={handleClearCompleted}
           onClearPending={handleClearPending}
           onClearAll={handleClearAll}
@@ -1926,7 +1885,6 @@ function ImportButtons({
   pendingCount,
   downloadsLength,
   onImportLink,
-  onImportProgress,
   onClearCompleted,
   onClearPending,
   onClearAll,
@@ -1937,7 +1895,6 @@ function ImportButtons({
   pendingCount: number
   downloadsLength: number
   onImportLink: () => void
-  onImportProgress: () => void
   onClearCompleted: () => void
   onClearPending: () => void
   onClearAll: () => void
@@ -1952,14 +1909,6 @@ function ImportButtons({
                    disabled:bg-slate-600 disabled:cursor-not-allowed rounded-xl font-medium transition-all"
       >
         Import Link
-      </button>
-      <button
-        onClick={onImportProgress}
-        disabled={isDownloading}
-        className="px-4 py-2.5 bg-blue-600/80 hover:bg-blue-500 active:scale-95
-                   disabled:bg-slate-600 disabled:cursor-not-allowed rounded-xl font-medium transition-all"
-      >
-        Import Progress
       </button>
       <button
         onClick={onImportSession}
