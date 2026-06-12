@@ -20,18 +20,10 @@ interface DownloadItem {
   title?: string
 }
 
-interface LibraryItem {
-  name: string
-  path: string
-  size: string
-  date: string
-}
-
 function App() {
   const [outputDir, setOutputDir] = useState('')
   const [sessionDir, setSessionDir] = useState('')
   const [downloads, setDownloads] = useState<DownloadItem[]>([])
-  const [library, setLibrary] = useState<LibraryItem[]>([])
   const [isDownloading, setIsDownloading] = useState(false)
   const [nextId, setNextId] = useState(1)
   const [quality, setQuality] = useState('best')
@@ -1638,20 +1630,9 @@ function App() {
           >
             Tải Video
           </button>
-          <button
-            onClick={() => setActiveTab('library')}
-            className={`px-6 py-2 rounded-lg font-medium transition-all duration-200 ${
-              activeTab === 'library'
-                ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg'
-                : 'text-slate-400 hover:text-white hover:bg-slate-700'
-            }`}
-          >
-            Thư Viện ({library.length})
-          </button>
         </div>
 
-        {activeTab === 'download' ? (
-          <>
+        <>
             {/* Settings Bar */}
             <SettingsBar
               outputDir={outputDir}
@@ -1760,9 +1741,6 @@ function App() {
               onDownloadFiltered={handleDownloadFiltered}
             />
           </>
-        ) : (
-          <LibraryTab outputDir={outputDir} />
-        )}
 
         {/* Footer */}
         <div className="border-t border-slate-700 pt-4 mt-2">
@@ -3124,43 +3102,6 @@ function ActionButtons({
           )}
         </>
       )}
-    </div>
-  )
-}
-
-function LibraryTab({ outputDir }: { outputDir: string }) {
-  return (
-    <div className="bg-slate-800/80 backdrop-blur rounded-2xl shadow-xl border border-slate-700 overflow-hidden">
-      <div className="px-6 py-4 border-b border-slate-700 flex items-center justify-between bg-slate-800/50">
-        <h2 className="text-lg font-semibold flex items-center gap-2">
-          <svg className="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-          </svg>
-          Thư Viện Video
-        </h2>
-        <button
-          onClick={() => outputDir && window.open(`file://${outputDir}`)}
-          disabled={!outputDir}
-          className="px-4 py-2 bg-slate-700 hover:bg-slate-600 active:scale-95
-                     disabled:bg-slate-800 disabled:text-slate-500 rounded-lg font-medium transition-all flex items-center gap-2"
-        >
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-          </svg>
-          Mở thư mục
-        </button>
-      </div>
-
-      <div className="p-6 text-center text-slate-500">
-        <svg className="w-20 h-20 mx-auto mb-4 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-        </svg>
-        <p className="text-xl font-medium">Thư viện trống</p>
-        <p className="text-sm mt-2">Video đã tải sẽ xuất hiện ở đây</p>
-        {outputDir && (
-          <p className="text-xs mt-4 text-slate-600">Thư mục: {outputDir}</p>
-        )}
-      </div>
     </div>
   )
 }
