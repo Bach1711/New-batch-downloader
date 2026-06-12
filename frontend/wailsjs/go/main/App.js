@@ -34,6 +34,10 @@ export function CompleteSession() {
   return window['go']['main']['App']['CompleteSession']();
 }
 
+export function CreateChannelFolder(arg1, arg2) {
+  return window['go']['main']['App']['CreateChannelFolder'](arg1, arg2);
+}
+
 export function CreateChannelProgressCsv(arg1, arg2, arg3) {
   return window['go']['main']['App']['CreateChannelProgressCsv'](arg1, arg2, arg3);
 }

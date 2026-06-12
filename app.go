@@ -4608,6 +4608,22 @@ func parseDownloadCSV(csvPath string) ([]string, error) {
 	return pendingURLs, nil
 }
 
+// CreateChannelFolder creates a folder for a channel inside outputDir and returns the path.
+// Folder name format: username_platform
+func (a *App) CreateChannelFolder(channelURL string, outputDir string) string {
+	username := extractUsername(channelURL)
+	platform := getPlatformName(channelURL)
+	folderName := fmt.Sprintf("%s_%s", username, platform)
+	channelFolder := filepath.Join(outputDir, folderName)
+
+	if err := os.MkdirAll(channelFolder, 0755); err != nil {
+		fmt.Printf("[WARN] Could not create channel folder: %v\n", err)
+		return ""
+	}
+	fmt.Printf("[DEBUG] Created channel folder: %s\n", channelFolder)
+	return channelFolder
+}
+
 // CreateChannelProgressCsv creates a CSV file for channel videos (called after scanning)
 // CSV format: video_number,url,status,error_message
 func (a *App) CreateChannelProgressCsv(channelURL string, outputDir string, urls []string) string {

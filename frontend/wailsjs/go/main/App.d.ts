@@ -18,6 +18,8 @@ export function ClearSession():Promise<void>;
 
 export function CompleteSession():Promise<void>;
 
+export function CreateChannelFolder(arg1:string,arg2:string):Promise<string>;
+
 export function CreateChannelProgressCsv(arg1:string,arg2:string,arg3:Array<string>):Promise<string>;
 
 export function CreateSession(arg1:string,arg2:string,arg3:Array<string>):Promise<Record<string, any>>;

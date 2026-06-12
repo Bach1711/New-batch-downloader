@@ -927,14 +927,24 @@ function App() {
       return
     }
 
+    // Tạo folder cho kênh
+    const channelFolder = await WailsApp.CreateChannelFolder(currentChannelUrl, outputDir)
+    if (!channelFolder) {
+      toast.error('Không thể tạo thư mục kênh')
+      cycleCurrentChannelIndexRef.current = currentIndex + 1
+      setCycleCurrentChannelIndex(currentIndex + 1)
+      setTimeout(() => processNextChannelInCycle(), 500)
+      return
+    }
+
     setDownloads(channelVideos.map(v => ({ ...v, status: 'downloading' as const })))
     setIsDownloading(true)
 
     const urls = channelVideos.map(v => v.url)
 
     try {
-      // CRITICAL: Use StartBatchDownloadWithProgress to update progress file
-      const result = await WailsApp.StartBatchDownloadWithProgress(urls, outputDir, quality, threads, currentProgressFile)
+      // Tải vào folder kênh đã tạo
+      const result = await WailsApp.StartBatchDownloadWithProgress(urls, channelFolder, quality, threads, currentProgressFile)
 
       // Kiểm tra stop flag NGAY SAU KHI nhận kết quả, TRƯỚC KHI cập nhật state
       if (stopCyclingRef.current) {
@@ -995,8 +1005,8 @@ function App() {
         return v
       }))
 
-      // Write channel log file
-      await WailsApp.WriteChannelDownloadLog(currentChannelUrl, outputDir, result)
+      // Write channel log file vào folder kênh
+      await WailsApp.WriteChannelDownloadLog(currentChannelUrl, channelFolder, result)
 
       // Move to next channel
       // Kiểm tra stop flag trước khi chuyển kênh
