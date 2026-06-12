@@ -4000,19 +4000,15 @@ func (a *App) DownloadVideoDirect(url string, outputDir string, quality string) 
 	}
 
 	platform := getPlatformName(url)
-	username := extractUsername(url)
 
-	// Tạo thư mục con theo format: username_platform
-	subFolder := fmt.Sprintf("%s_%s", username, platform)
-	subFolderPath := filepath.Join(outputDir, subFolder)
-
-	fmt.Printf("[DEBUG] DownloadVideoDirect to: %s\n", subFolderPath)
-	if err := os.MkdirAll(subFolderPath, 0755); err != nil {
+	// Download directly to outputDir — NO subfolder creation
+	fmt.Printf("[DEBUG] DownloadVideoDirect to: %s\n", outputDir)
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return fmt.Errorf("khong the tao thu muc: %w", err)
 	}
 
 	// Snapshot files before download
-	beforeFiles := snapshotFiles(subFolderPath)
+	beforeFiles := snapshotFiles(outputDir)
 
 	ytDlpPath, err := getYTDLPath()
 	if err != nil {
@@ -4023,12 +4019,12 @@ func (a *App) DownloadVideoDirect(url string, outputDir string, quality string) 
 
 	// Tạo context có thể hủy để kill tiến trình yt-dlp
 	ctx, cancel := context.WithCancel(context.Background())
-	
+
 	// Lưu cancel function vào biến toàn cục để StopDownload() có thể gọi
 	cancelMutex.Lock()
 	cancelDownload = cancel
 	cancelMutex.Unlock()
-	
+
 	// defer cancel() để dọn dẹp khi tải xong tự nhiên
 	defer cancel()
 
@@ -4045,7 +4041,7 @@ func (a *App) DownloadVideoDirect(url string, outputDir string, quality string) 
 			"--no-playlist",
 			"--format", "best",
 			"--no-warnings",
-			"-P", subFolderPath,
+			"-P", outputDir,
 			"-o", "%(title)s.%(ext)s",
 			cleanURL,
 		)
@@ -4055,7 +4051,7 @@ func (a *App) DownloadVideoDirect(url string, outputDir string, quality string) 
 			"--no-playlist",
 			"-f", "best",
 			"--no-warnings",
-			"-P", subFolderPath,
+			"-P", outputDir,
 			"-o", "%(title)s.%(ext)s",
 			url,
 		)
@@ -4066,7 +4062,7 @@ func (a *App) DownloadVideoDirect(url string, outputDir string, quality string) 
 			"-f", "bestvideo+bestaudio/best",
 			"--merge-output-format", "mp4",
 			"--no-warnings",
-			"-P", subFolderPath,
+			"-P", outputDir,
 			"-o", "%(title)s.%(ext)s",
 			url,
 		)
@@ -4141,39 +4137,39 @@ func (a *App) DownloadVideoDirect(url string, outputDir string, quality string) 
 	// Check if context was cancelled (user pressed stop)
 	if ctx.Err() == context.Canceled {
 		log.Println("Tiến trình tải bị HỦY bởi người dùng (context canceled)")
-		cleanupNewFiles(subFolderPath, beforeFiles)
+		cleanupNewFiles(outputDir, beforeFiles)
 		// KHÔNG ghi vào failed-links.txt vì đây là user chủ động dừng
 		return fmt.Errorf("da dung")
 	}
 
 	// Check if was stopped by our goroutine OR immediately check stopRequested after Wait
 	if stopped.Load() || stopRequested.Load() {
-		SaveFailedLink(url, subFolderPath)
-		cleanupNewFiles(subFolderPath, beforeFiles)
+		SaveFailedLink(url, outputDir)
+		cleanupNewFiles(outputDir, beforeFiles)
 		return fmt.Errorf("da dung")
 	}
 
 	// Check for errors
 	stderrContent := strings.TrimSpace(stderr.String())
-	
+
 	// Check exit code
 	if result != nil || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0) {
 		fmt.Printf("[DEBUG] yt-dlp exited with error: %v, code: %d\n", result, cmd.ProcessState.ExitCode())
 		fmt.Printf("[DEBUG] Stderr: %s\n", truncateString(stderrContent, 500))
-		
+
 		// Check if already downloaded (not an error)
 		if strings.Contains(strings.ToLower(stderrContent), "already been downloaded") ||
 			strings.Contains(strings.ToLower(stderrContent), "video is already registered") {
 			fmt.Printf("[INFO] Video already in archive\n")
 			return nil
 		}
-		
-		SaveFailedLink(url, subFolderPath)
+
+		SaveFailedLink(url, outputDir)
 		return fmt.Errorf("Loi yt-dlp")
 	}
 
 	// Verify new files were created
-	afterFiles := snapshotFiles(subFolderPath)
+	afterFiles := snapshotFiles(outputDir)
 	newFileCount := 0
 	newFileNames := []string{}
 	for path := range afterFiles {
@@ -4619,19 +4615,13 @@ func (a *App) CreateChannelProgressCsv(channelURL string, outputDir string, urls
 		return ""
 	}
 
-	username := extractUsername(channelURL)
-	platform := getPlatformName(channelURL)
-	subFolder := fmt.Sprintf("%s_%s", username, platform)
-	subFolderPath := filepath.Join(outputDir, subFolder)
-
-	// Ensure folder exists
-	if err := os.MkdirAll(subFolderPath, 0755); err != nil {
+	// Write CSV directly to outputDir (no subfolder creation)
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		fmt.Printf("[WARN] Could not create channel folder: %v\n", err)
 		return ""
 	}
 
-	// Create progress CSV file
-	csvPath := filepath.Join(subFolderPath, "progress.csv")
+	csvPath := filepath.Join(outputDir, "progress.csv")
 
 	// Create CSV content
 	var content strings.Builder
@@ -5179,18 +5169,12 @@ func (a *App) RetryFromProgressFile(txtPath string, outputDir string, quality st
 
 // WriteChannelLog creates a log file for a channel with success/failed status
 func WriteChannelLog(channelURL string, outputDir string, results []map[string]interface{}) (string, error) {
-	username := extractUsername(channelURL)
-	platform := getPlatformName(channelURL)
-	subFolder := fmt.Sprintf("%s_%s", username, platform)
-	subFolderPath := filepath.Join(outputDir, subFolder)
-
-	// Ensure folder exists
-	if err := os.MkdirAll(subFolderPath, 0755); err != nil {
+	// Write log directly to outputDir (no subfolder)
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return "", err
 	}
 
-	// Use single filename for channel log
-	logPath := filepath.Join(subFolderPath, "channel_log.txt")
+	logPath := filepath.Join(outputDir, "channel_log.txt")
 
 	var content strings.Builder
 	content.WriteString("# Channel Download Log\n")
