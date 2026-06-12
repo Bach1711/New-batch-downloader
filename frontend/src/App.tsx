@@ -2836,13 +2836,13 @@ function VideoListSection({
             <div className="flex items-center gap-2">
               <input
                 type="checkbox"
-                checked={selectedForRetry.size === filteredList.filter(v => v.status !== 'downloading').length}
-                onClick={() => onSelectAllCompleted(!selectAllCompletedRef.current)}
+                checked={selectAllCompleted}
+                onChange={() => onSelectAllCompleted(!selectAllCompletedRef.current)}
                 className="w-4 h-4 rounded border-slate-500 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-0 bg-slate-700 cursor-pointer"
-                title="Chọn tất cả video đang hiển thị"
+                title="Chọn tất cả video completed/error đang hiển thị"
               />
               <span className="text-xs text-slate-400">
-                Chọn tất cả ({filteredList.filter(v => v.status !== 'downloading').length})
+                Chọn tất cả ({filteredList.filter(v => ['completed', 'error'].includes(v.status)).length})
               </span>
             </div>
           )}
