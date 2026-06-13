@@ -151,6 +151,16 @@ function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [])
 
+  // Auto-check for updates on mount (no toast, just display version)
+  useEffect(() => {
+    WailsApp.CheckForUpdate().then(info => {
+      setUpdateInfo({ current: info.current, latest: info.latest })
+      if (info.hasUpdate) {
+        setUpdateStatus('available')
+      }
+    }).catch(() => {})
+  }, [])
+
   useEffect(() => {
     EventsOn('download-progress', (data: any) => {
       const progress = data.progress || 0
@@ -1238,6 +1248,14 @@ function App() {
 
   // Download all filtered videos
   const handleDownloadFilteredAll = () => {
+    if (!outputDir) {
+      toast.error('Vui lòng chọn thư mục lưu Video')
+      return
+    }
+    if (!sessionDir) {
+      toast.error('Vui lòng chọn thư mục lưu File Session')
+      return
+    }
     if (filteredVideoList.length === 0) {
       toast.warning('Không có video nào trong danh sách lọc')
       return
@@ -1248,16 +1266,67 @@ function App() {
       return
     }
 
+    // Mark filtered pending items as downloading
     const updateList = (list: DownloadItem[]) => list.map(item =>
-      filteredVideoList.some(f => f.id === item.id) && (item.status === 'pending' || item.status === 'stopped')
+      pendingFiltered.some(f => f.id === item.id)
         ? { ...item, progress: 0, status: 'downloading' as const }
         : item
     )
     if (hasScannedVideos) setScannedVideos(updateList)
     setDownloads(updateList)
 
-    handleStartDownload()
+    setIsDownloading(true)
     toast.info(`Bắt đầu tải ${pendingFiltered.length} video đã lọc`)
+
+    // Gọi backend trực tiếp với filtered URLs (không qua handleStartDownload
+    // vì handleStartDownload không nhận biết filter channel/status)
+    ;(async () => {
+      try {
+        await WailsApp.InitSessionCSVWrapper(sessionDir)
+
+        const pendingUrls = [
+          ...pendingFiltered.filter(i => i.platform === 'TikTok').map(i => i.url),
+          ...pendingFiltered.filter(i => i.platform !== 'TikTok').map(i => i.url)
+        ]
+
+        const result = await WailsApp.StartBatchDownloadWithProgress(pendingUrls, outputDir, quality, threads, currentProgressFile)
+        const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
+        const stoppedCount = result.filter((item: any) => item.error === 'stopped').length
+        const failedCount = result.length - successCount - stoppedCount
+
+        const finishList = (list: DownloadItem[]) => list.map(item => {
+          if (!pendingFiltered.some(f => f.id === item.id)) return item
+          const resultItem = result.find((r: any) => r.url === item.url)
+          if (!resultItem) return item
+          if (resultItem.error === 'stopped') return { ...item, status: 'pending' as const, progress: 0 }
+          if (resultItem.success) return { ...item, status: 'completed' as const, progress: 100 }
+          return { ...item, status: 'error' as const, error: resultItem.error }
+        })
+        if (hasScannedVideos) setScannedVideos(finishList)
+        setDownloads(finishList)
+
+        setIsDownloading(false)
+        if (failedCount === 0 && stoppedCount === 0) {
+          toast.success(`Hoàn thành tải ${successCount} video!`)
+          playCompletionSound()
+        } else if (successCount > 0) {
+          toast.info(`Tải xong: ${successCount}, Thất bại: ${failedCount}, Dừng: ${stoppedCount}`)
+        } else {
+          toast.error(`Tất cả thất bại (${failedCount})`)
+        }
+      } catch (err) {
+        console.error('[DOWNLOAD FILTERED ALL] Lỗi:', err)
+        setIsDownloading(false)
+        const resetList = (list: DownloadItem[]) => list.map(item =>
+          pendingFiltered.some(f => f.id === item.id)
+            ? { ...item, status: 'pending' as const, progress: 0 }
+            : item
+        )
+        if (hasScannedVideos) setScannedVideos(resetList)
+        setDownloads(resetList)
+        toast.error(`Lỗi khi tải: ${err}`)
+      }
+    })()
   }
 
   // Delete all filtered videos
@@ -1276,26 +1345,87 @@ function App() {
 
   // Retry all filtered videos (completed/error -> pending)
   const handleRetryFilteredAll = () => {
+    if (!outputDir) {
+      toast.error('Vui lòng chọn thư mục lưu Video')
+      return
+    }
+    if (!sessionDir) {
+      toast.error('Vui lòng chọn thư mục lưu File Session')
+      return
+    }
     if (filteredVideoList.length === 0) {
       toast.warning('Không có video nào trong danh sách lọc')
       return
     }
-    const retryable = filteredVideoList.filter(v => v.status === 'completed' || v.status === 'error')
+    const retryable = filteredVideoList.filter(v =>
+      v.status === 'completed' || v.status === 'error' || v.status === 'stopped'
+    )
     if (retryable.length === 0) {
       toast.warning('Không có video nào có thể tải lại trong danh sách lọc')
       return
     }
-    const filteredIds = new Set(filteredVideoList.map(v => v.id))
+
+    // Mark retryable items as downloading
     const updateList = (list: DownloadItem[]) => list.map(item =>
-      filteredIds.has(item.id)
-        ? { ...item, status: 'pending' as const, progress: 0, error: undefined }
+      retryable.some(r => r.id === item.id)
+        ? { ...item, status: 'downloading' as const, progress: 0, error: undefined }
         : item
     )
     if (hasScannedVideos) setScannedVideos(updateList)
     setDownloads(updateList)
     setSelectedForRetry(new Set())
     setSelectAllCompleted(false)
-    toast.info(`Đã reset ${retryable.length} video đã lọc sang trạng thái chờ tải`)
+
+    setIsDownloading(true)
+    toast.info(`Bắt đầu tải lại ${retryable.length} video đã lọc`)
+
+    ;(async () => {
+      try {
+        await WailsApp.InitSessionCSVWrapper(sessionDir)
+
+        const retryUrls = [
+          ...retryable.filter(i => i.platform === 'TikTok').map(i => i.url),
+          ...retryable.filter(i => i.platform !== 'TikTok').map(i => i.url)
+        ]
+
+        const result = await WailsApp.StartBatchDownloadWithProgress(retryUrls, outputDir, quality, threads, currentProgressFile)
+        const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
+        const stoppedCount = result.filter((item: any) => item.error === 'stopped').length
+        const failedCount = result.length - successCount - stoppedCount
+
+        const finishList = (list: DownloadItem[]) => list.map(item => {
+          if (!retryable.some(r => r.id === item.id)) return item
+          const resultItem = result.find((r: any) => r.url === item.url)
+          if (!resultItem) return item
+          if (resultItem.error === 'stopped') return { ...item, status: 'pending' as const, progress: 0 }
+          if (resultItem.success) return { ...item, status: 'completed' as const, progress: 100 }
+          return { ...item, status: 'error' as const, error: resultItem.error }
+        })
+        if (hasScannedVideos) setScannedVideos(finishList)
+        setDownloads(finishList)
+
+        setIsDownloading(false)
+        if (failedCount === 0 && stoppedCount === 0) {
+          toast.success(`Hoàn thành tải lại ${successCount} video!`)
+          playCompletionSound()
+        } else if (successCount > 0) {
+          toast.info(`Tải xong: ${successCount}, Thất bại: ${failedCount}, Dừng: ${stoppedCount}`)
+        } else {
+          toast.error(`Tất cả thất bại (${failedCount})`)
+        }
+      } catch (err) {
+        console.error('[RETRY FILTERED ALL] Lỗi:', err)
+        setIsDownloading(false)
+        const resetList = (list: DownloadItem[]) => list.map(item =>
+          retryable.some(r => r.id === item.id)
+            ? { ...item, status: 'pending' as const, progress: 0 }
+            : item
+        )
+        if (hasScannedVideos) setScannedVideos(resetList)
+        setDownloads(resetList)
+        toast.error(`Lỗi khi tải lại: ${err}`)
+      }
+    })()
   }
 
   // Get video list - moved up for use in handleSelectAllCompleted
@@ -1472,11 +1602,6 @@ function App() {
       return
     }
 
-    if (!sessionDir) {
-      toast.error('Vui lòng chọn thư mục lưu File Session')
-      return
-    }
-
     const videoList = viewFilter !== null && viewFilter > 0
       ? scannedVideos.filter(v => v.viewCount !== undefined && v.viewCount >= viewFilter)
       : (hasScannedVideos ? scannedVideos : downloads)
@@ -1495,6 +1620,12 @@ function App() {
     const channelIndices = [...new Set(
       pendingItems.map(v => v.channelIndex).filter((x): x is number => x !== undefined)
     )].sort((a, b) => (a ?? 0) - (b ?? 0))
+
+    // Chỉ bắt buộc chọn Session khi tải theo channel cycling (nhiều kênh)
+    if (channelIndices.length > 1 && !sessionDir) {
+      toast.error('Vui lòng chọn thư mục lưu File Session')
+      return
+    }
 
     console.log('[START DOWNLOAD] Phát hiện', channelIndices.length, 'kênh:', channelIndices)
 
@@ -1532,12 +1663,13 @@ function App() {
     toast.info(`Bắt đầu tải ${pendingUrls.length} video`)
 
     try {
-      // Khởi tạo file Session trước khi bắt đầu tải
-      const sessionResult = await WailsApp.InitSessionCSVWrapper(sessionDir)
-      if (sessionResult) {
-        console.log('[SESSION] Đã khởi tạo file Session:', sessionResult)
-      } else {
-        console.log('[SESSION] Cảnh báo: Không tạo được file Session')
+      // Chỉ khởi tạo file Session khi tải theo channel cycling (nhiều kênh).
+      // Tải nhanh (quick-add, 1 kênh) không cần file phiên.
+      if (channelIndices.length > 1) {
+        const sessionResult = await WailsApp.InitSessionCSVWrapper(sessionDir)
+        if (sessionResult) {
+          console.log('[SESSION] Đã khởi tạo file Session:', sessionResult)
+        }
       }
 
       // Use StartBatchDownloadWithProgress to update progress file
@@ -2979,12 +3111,12 @@ function VideoListSection({
               <button
                 onClick={onDownloadFilteredAll}
                 className="px-2.5 py-1 bg-indigo-600/80 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-all flex items-center gap-1"
-                title="Tải tất cả video đã lọc"
+                title="Tải video đã lọc"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                 </svg>
-                Tải tất cả
+                Tải video đã lọc
               </button>
               <button
                 onClick={onRetryFilteredAll}

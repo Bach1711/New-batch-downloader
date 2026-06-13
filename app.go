@@ -5746,6 +5746,10 @@ const (
 	updateExeName     = "MASYS.video.downloader.exe"
 )
 
+// appVersion is embedded directly into the binary at build time.
+// Update this value for each release, and keep wails.json in sync.
+const appVersion = "1.1.0"
+
 type UpdateInfo struct {
 	HasUpdate  bool   `json:"hasUpdate"`
 	Current    string `json:"current"`
@@ -5760,26 +5764,9 @@ type downloadProgress struct {
 	Status  string
 }
 
-// GetCurrentVersion returns the current app version from wails.json
+// GetCurrentVersion returns the app version embedded in the binary
 func (a *App) GetCurrentVersion() string {
-	exePath, err := os.Executable()
-	if err != nil {
-		return "1.0.0"
-	}
-	exeDir := filepath.Dir(exePath)
-	wailsPath := filepath.Join(exeDir, "wails.json")
-	data, err := os.ReadFile(wailsPath)
-	if err != nil {
-		return "1.0.0"
-	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(data, &m); err != nil {
-		return "1.0.0"
-	}
-	if v, ok := m["version"].(string); ok {
-		return strings.TrimPrefix(v, "v")
-	}
-	return "1.0.0"
+	return appVersion
 }
 
 // CheckForUpdate queries GitHub API for the latest release and returns update info
