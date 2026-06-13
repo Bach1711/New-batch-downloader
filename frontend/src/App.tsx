@@ -1236,6 +1236,68 @@ function App() {
     toast.info(`Đã thêm ${selected.size} video vào danh sách chờ tải lại`)
   }
 
+  // Download all filtered videos
+  const handleDownloadFilteredAll = () => {
+    if (filteredVideoList.length === 0) {
+      toast.warning('Không có video nào trong danh sách lọc')
+      return
+    }
+    const pendingFiltered = filteredVideoList.filter(v => v.status === 'pending' || v.status === 'stopped')
+    if (pendingFiltered.length === 0) {
+      toast.warning('Không có video nào đang chờ trong danh sách lọc')
+      return
+    }
+
+    const updateList = (list: DownloadItem[]) => list.map(item =>
+      filteredVideoList.some(f => f.id === item.id) && (item.status === 'pending' || item.status === 'stopped')
+        ? { ...item, progress: 0, status: 'downloading' as const }
+        : item
+    )
+    if (hasScannedVideos) setScannedVideos(updateList)
+    setDownloads(updateList)
+
+    handleStartDownload()
+    toast.info(`Bắt đầu tải ${pendingFiltered.length} video đã lọc`)
+  }
+
+  // Delete all filtered videos
+  const handleDeleteFilteredAll = () => {
+    if (filteredVideoList.length === 0) {
+      toast.warning('Không có video nào trong danh sách lọc')
+      return
+    }
+    const filteredIds = new Set(filteredVideoList.map(v => v.id))
+    if (hasScannedVideos) {
+      setScannedVideos(prev => prev.filter(v => !filteredIds.has(v.id)))
+    }
+    setDownloads(prev => prev.filter(v => !filteredIds.has(v.id)))
+    toast.info(`Đã xóa ${filteredVideoList.length} video khỏi danh sách lọc`)
+  }
+
+  // Retry all filtered videos (completed/error -> pending)
+  const handleRetryFilteredAll = () => {
+    if (filteredVideoList.length === 0) {
+      toast.warning('Không có video nào trong danh sách lọc')
+      return
+    }
+    const retryable = filteredVideoList.filter(v => v.status === 'completed' || v.status === 'error')
+    if (retryable.length === 0) {
+      toast.warning('Không có video nào có thể tải lại trong danh sách lọc')
+      return
+    }
+    const filteredIds = new Set(filteredVideoList.map(v => v.id))
+    const updateList = (list: DownloadItem[]) => list.map(item =>
+      filteredIds.has(item.id)
+        ? { ...item, status: 'pending' as const, progress: 0, error: undefined }
+        : item
+    )
+    if (hasScannedVideos) setScannedVideos(updateList)
+    setDownloads(updateList)
+    setSelectedForRetry(new Set())
+    setSelectAllCompleted(false)
+    toast.info(`Đã reset ${retryable.length} video đã lọc sang trạng thái chờ tải`)
+  }
+
   // Get video list - moved up for use in handleSelectAllCompleted
   const getVideoList = () => hasScannedVideos ? scannedVideos : downloads
 
@@ -1737,6 +1799,9 @@ function App() {
             setSelectedForRetry(new Set())
             setSelectAllCompleted(false)
           }}
+          onDownloadFilteredAll={handleDownloadFilteredAll}
+          onDeleteFilteredAll={handleDeleteFilteredAll}
+          onRetryFilteredAll={handleRetryFilteredAll}
         />
 
         {/* Action Buttons */}
@@ -1751,6 +1816,9 @@ function App() {
           onStartDownload={handleStartDownload}
           onStopAll={handleStopAll}
           onDownloadFiltered={handleDownloadFiltered}
+          onDownloadFilteredAll={handleDownloadFilteredAll}
+          onDeleteFilteredAll={handleDeleteFilteredAll}
+          onRetryFilteredAll={handleRetryFilteredAll}
         />
 
         {/* Footer */}
@@ -2827,7 +2895,10 @@ function VideoListSection({
   onToggleSelectItem,
   onSelectAllCompleted,
   onRetrySelected,
-  onClearSelection
+  onClearSelection,
+  onDownloadFilteredAll,
+  onDeleteFilteredAll,
+  onRetryFilteredAll
 }: {
   videoList: any[]
   filteredList: any[]
@@ -2857,6 +2928,9 @@ function VideoListSection({
   onSelectAllCompleted: (checked: boolean) => void
   onRetrySelected: () => void
   onClearSelection: () => void
+  onDownloadFilteredAll: () => void
+  onDeleteFilteredAll: () => void
+  onRetryFilteredAll: () => void
 }) {
   const retryableCount = filteredList.filter(v => ['completed', 'error', 'stopped'].includes(v.status)).length
 
@@ -2899,6 +2973,42 @@ function VideoListSection({
         </div>
 
         <div className="flex items-center gap-4">
+          {/* Bulk actions for filtered list - bên trái nút Chọn tất cả */}
+          {filteredList.length > 0 && !isDownloading && (
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={onDownloadFilteredAll}
+                className="px-2.5 py-1 bg-indigo-600/80 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-all flex items-center gap-1"
+                title="Tải tất cả video đã lọc"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                Tải tất cả
+              </button>
+              <button
+                onClick={onRetryFilteredAll}
+                className="px-2.5 py-1 bg-orange-600/80 hover:bg-orange-500 text-white text-xs font-medium rounded-lg transition-all flex items-center gap-1"
+                title="Tải lại tất cả video đã lọc"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                Tải lại
+              </button>
+              <button
+                onClick={onDeleteFilteredAll}
+                className="px-2.5 py-1 bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-medium rounded-lg transition-all flex items-center gap-1"
+                title="Xóa tất cả video đã lọc"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+                Xóa tất cả
+              </button>
+            </div>
+          )}
+
           {/* Select All section - luôn hiển thị khi có video đang hiển thị */}
           {filteredList.length > 0 && (
             <div className="flex items-center gap-2">
@@ -3021,7 +3131,10 @@ function ActionButtons({
   onClearPending,
   onStartDownload,
   onStopAll,
-  onDownloadFiltered
+  onDownloadFiltered,
+  onDownloadFilteredAll,
+  onDeleteFilteredAll,
+  onRetryFilteredAll
 }: {
   pendingCount: number
   filteredPendingCount: number
@@ -3033,76 +3146,84 @@ function ActionButtons({
   onStartDownload: () => void
   onStopAll: () => void
   onDownloadFiltered: (threshold: number) => void
+  onDownloadFilteredAll: () => void
+  onDeleteFilteredAll: () => void
+  onRetryFilteredAll: () => void
 }) {
-  return (
-    <div className="flex gap-3">
-      {isDownloading ? (
-        <>
-          <button
-            onClick={onStopAll}
-            className="flex-1 py-4 rounded-2xl font-bold transition-all flex items-center justify-center gap-2
-                       bg-red-600 hover:bg-red-500 active:scale-[0.98] shadow-lg cursor-pointer"
-          >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
-            </svg>
-            Dừng tải
-          </button>
-          <button
-            onClick={onClearPending}
-            disabled={pendingCount === 0}
-            className={`px-6 py-4 rounded-2xl font-medium transition-all ${
-              pendingCount === 0
-                ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
-                : 'bg-yellow-600/80 hover:bg-yellow-500 active:scale-[0.98] cursor-pointer'
-            }`}
-          >
-            Xóa chờ
-          </button>
-        </>
-      ) : (
-        <>
-          <button
-            onClick={onStartDownload}
-            disabled={pendingCount === 0}
-            className={`flex-1 py-4 rounded-2xl font-bold transition-all flex items-center justify-center gap-2 ${
-              pendingCount === 0
-                ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
-                : 'bg-green-600 hover:bg-green-500 active:scale-[0.98] shadow-lg cursor-pointer'
-            }`}
-          >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-            </svg>
-            Tải ({pendingCount})
-          </button>
-          <button
-            onClick={onClearPending}
-            disabled={pendingCount === 0}
-            className={`px-6 py-4 rounded-2xl font-medium transition-all ${
-              pendingCount === 0
-                ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
-                : 'bg-yellow-600/80 hover:bg-yellow-500 active:scale-[0.98] cursor-pointer'
-            }`}
-          >
-            Xóa chờ
-          </button>
+  const hasFiltered = filteredList.length > 0
 
-          {/* View filter download button - only show when scanning and view filter is active */}
-          {hasScannedVideos && viewFilter !== null && filteredPendingCount > 0 && (
+  return (
+    <div className="flex flex-col gap-2">
+      {/* Main action row */}
+      <div className="flex gap-3">
+        {isDownloading ? (
+          <>
             <button
-              onClick={() => onDownloadFiltered(viewFilter)}
-              className="px-4 py-4 rounded-2xl font-medium transition-all flex items-center gap-2 bg-cyan-600 hover:bg-cyan-500 active:scale-[0.98] cursor-pointer"
+              onClick={onStopAll}
+              className="flex-1 py-4 rounded-2xl font-bold transition-all flex items-center justify-center gap-2
+                         bg-red-600 hover:bg-red-500 active:scale-[0.98] shadow-lg cursor-pointer"
             >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
               </svg>
-              Tải đã lọc ({filteredPendingCount})
+              Dừng tải
             </button>
-          )}
-        </>
-      )}
+            <button
+              onClick={onClearPending}
+              disabled={pendingCount === 0}
+              className={`px-6 py-4 rounded-2xl font-medium transition-all ${
+                pendingCount === 0
+                  ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
+                  : 'bg-yellow-600/80 hover:bg-yellow-500 active:scale-[0.98] cursor-pointer'
+              }`}
+            >
+              Xóa chờ
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              onClick={onStartDownload}
+              disabled={pendingCount === 0}
+              className={`flex-1 py-4 rounded-2xl font-bold transition-all flex items-center justify-center gap-2 ${
+                pendingCount === 0
+                  ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
+                  : 'bg-green-600 hover:bg-green-500 active:scale-[0.98] shadow-lg cursor-pointer'
+              }`}
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+              Tải ({pendingCount})
+            </button>
+            <button
+              onClick={onClearPending}
+              disabled={pendingCount === 0}
+              className={`px-6 py-4 rounded-2xl font-medium transition-all ${
+                pendingCount === 0
+                  ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
+                  : 'bg-yellow-600/80 hover:bg-yellow-500 active:scale-[0.98] cursor-pointer'
+              }`}
+            >
+              Xóa chờ
+            </button>
+
+            {/* View filter download button - only show when scanning and view filter is active */}
+            {hasScannedVideos && viewFilter !== null && filteredPendingCount > 0 && (
+              <button
+                onClick={() => onDownloadFiltered(viewFilter)}
+                className="px-4 py-4 rounded-2xl font-medium transition-all flex items-center gap-2 bg-cyan-600 hover:bg-cyan-500 active:scale-[0.98] cursor-pointer"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+                </svg>
+                Tải đã lọc ({filteredPendingCount})
+              </button>
+            )}
+          </>
+        )}
+      </div>
     </div>
   )
 }
