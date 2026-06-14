@@ -22,7 +22,7 @@ Unicode true
 ## !define INFO_PROJECTNAME    "MASYS.video.downloader"
 ## !define INFO_COMPANYNAME    "MASYS"
 ## !define INFO_PRODUCTNAME    "MASYS Video Downloader"
-## !define INFO_PRODUCTVERSION "1.0.1"
+## !define INFO_PRODUCTVERSION "1.1.0"
 ## !define INFO_COPYRIGHT      "Copyright 2024 MASYS"
 ###
 ## !define PRODUCT_EXECUTABLE  "MASYS.video.downloader.exe"

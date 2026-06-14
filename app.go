@@ -1092,6 +1092,7 @@ func updateSessionStatusInternal(videoURL, status, errorMsg string) error {
 				allLines[len(allLines)-1] = cols
 				found = true
 				updatedLine = i
+				break // chỉ cập nhật dòng đầu tiên tìm được
 			}
 		}
 	}
@@ -3132,7 +3133,10 @@ func (a *App) StartBatchDownloadWithProgress(urls []string, outputDir string, qu
 			}
 
 			// CRITICAL: Update session CSV IMMEDIATELY after each video completes
-			if result.success {
+			// Bỏ qua video bị stop: không cập nhật session (giữ pending để resume)
+			if result.errorMsg == "stopped" {
+				fmt.Printf("[SESSION] Video bị dừng '%s', giữ trạng thái pending (không ghi success)\n", result.url)
+			} else if result.success {
 				if err := updateSessionStatusInternal(result.url, "success", ""); err != nil {
 					fmt.Printf("[SESSION] Lỗi update session status: %v\n", err)
 				}
@@ -5519,8 +5523,10 @@ func (a *App) GetChannelVideosWithDetails(channelURL string) ([]VideoMetadata, e
 	}()
 
 	var results []VideoMetadata
+	seenURL := make(map[string]bool)
 	for meta := range metadataChan {
-		if meta.URL != "" {
+		if meta.URL != "" && !seenURL[meta.URL] {
+			seenURL[meta.URL] = true
 			results = append(results, meta)
 		}
 	}
