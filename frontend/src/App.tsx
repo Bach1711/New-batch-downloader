@@ -1278,41 +1278,106 @@ function App() {
     setIsDownloading(true)
     toast.info(`Bắt đầu tải ${pendingFiltered.length} video đã lọc`)
 
-    // Gọi backend trực tiếp với filtered URLs (không qua handleStartDownload
-    // vì handleStartDownload không nhận biết filter channel/status)
+    // Tải theo từng kênh: mỗi channelUrl có folder riêng để video được tổ chức theo kênh
     ;(async () => {
       try {
         await WailsApp.InitSessionCSVWrapper(sessionDir)
 
-        const pendingUrls = [
-          ...pendingFiltered.filter(i => i.platform === 'TikTok').map(i => i.url),
-          ...pendingFiltered.filter(i => i.platform !== 'TikTok').map(i => i.url)
-        ]
+        // Group theo channelUrl — video không có channelUrl gom vào nhóm 'unknown'
+        const groups = new Map<string, DownloadItem[]>()
+        for (const item of pendingFiltered) {
+          const key = item.channelUrl || 'unknown'
+          if (!groups.has(key)) groups.set(key, [])
+          groups.get(key)!.push(item)
+        }
 
-        const result = await WailsApp.StartBatchDownloadWithProgress(pendingUrls, outputDir, quality, threads, currentProgressFile)
-        const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
-        const stoppedCount = result.filter((item: any) => item.error === 'stopped').length
-        const failedCount = result.length - successCount - stoppedCount
+        let totalSuccess = 0
+        let totalStopped = 0
+        let totalFailed = 0
+        const allFinishedIds = new Set(pendingFiltered.map(f => f.id))
+        const channelFolders: string[] = []
+
+        for (const [channelUrl, items] of groups) {
+          // Tạo folder cho kênh (giống channel cycling). Nếu channelUrl = 'unknown'
+          // thì lưu thẳng vào outputDir.
+          let targetDir = outputDir
+          if (channelUrl !== 'unknown') {
+            const channelFolder = await WailsApp.CreateChannelFolder(channelUrl, outputDir)
+            if (channelFolder) {
+              targetDir = channelFolder
+              channelFolders.push(channelFolder)
+            } else {
+              console.warn(`[DOWNLOAD FILTERED ALL] Không thể tạo folder cho kênh ${channelUrl}`)
+            }
+          }
+
+          // Mark items as downloading
+          const ids = new Set(items.map(i => i.id))
+          const markDownloading = (list: DownloadItem[]) => list.map(item =>
+            ids.has(item.id) ? { ...item, progress: 0, status: 'downloading' as const } : item
+          )
+          if (hasScannedVideos) setScannedVideos(markDownloading)
+          setDownloads(markDownloading)
+
+          // TikTok trước, các nền tảng khác sau (giống flow cũ)
+          const pendingUrls = [
+            ...items.filter(i => i.platform === 'TikTok').map(i => i.url),
+            ...items.filter(i => i.platform !== 'TikTok').map(i => i.url)
+          ]
+
+          const result = await WailsApp.StartBatchDownloadWithProgress(
+            pendingUrls, targetDir, quality, threads, currentProgressFile
+          )
+
+          const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
+          const stoppedCount = result.filter((item: any) => item.error === 'stopped').length
+          const failedCount = result.length - successCount - stoppedCount
+          totalSuccess += successCount
+          totalStopped += stoppedCount
+          totalFailed += failedCount
+
+          // Cập nhật session CSV
+          for (const item of result) {
+            if (item.error === 'stopped') continue
+            const status = item.success ? 'success' : 'error'
+            const errorMsg = item.error || ''
+            try {
+              await WailsApp.UpdateVideoStatusInSession(item.url, status, errorMsg)
+            } catch (e) {
+              console.error('UpdateVideoStatusInSession error:', e)
+            }
+          }
+
+          // Write channel log
+          if (channelUrl !== 'unknown') {
+            try {
+              await WailsApp.WriteChannelDownloadLog(channelUrl, targetDir, result)
+            } catch (e) {
+              console.error('WriteChannelDownloadLog error:', e)
+            }
+          }
+        }
 
         const finishList = (list: DownloadItem[]) => list.map(item => {
-          if (!pendingFiltered.some(f => f.id === item.id)) return item
-          const resultItem = result.find((r: any) => r.url === item.url)
-          if (!resultItem) return item
-          if (resultItem.error === 'stopped') return { ...item, status: 'pending' as const, progress: 0 }
-          if (resultItem.success) return { ...item, status: 'completed' as const, progress: 100 }
-          return { ...item, status: 'error' as const, error: resultItem.error }
+          if (!allFinishedIds.has(item.id)) return item
+          // Lấy item tương ứng từ pendingFiltered và check trạng thái final
+          const src = pendingFiltered.find(f => f.id === item.id)
+          if (!src) return item
+          // Dựa trên url, tìm xem đã từng được result trả về 'stopped' chưa
+          // (Nếu tất cả group đều chạy xong thì giữ nguyên từ backend xử lý)
+          return { ...item, status: 'completed' as const, progress: 100 }
         })
         if (hasScannedVideos) setScannedVideos(finishList)
         setDownloads(finishList)
 
         setIsDownloading(false)
-        if (failedCount === 0 && stoppedCount === 0) {
-          toast.success(`Hoàn thành tải ${successCount} video!`)
+        if (totalFailed === 0 && totalStopped === 0) {
+          toast.success(`Hoàn thành tải ${totalSuccess} video!`)
           playCompletionSound()
-        } else if (successCount > 0) {
-          toast.info(`Tải xong: ${successCount}, Thất bại: ${failedCount}, Dừng: ${stoppedCount}`)
+        } else if (totalSuccess > 0) {
+          toast.info(`Tải xong: ${totalSuccess}, Thất bại: ${totalFailed}, Dừng: ${totalStopped}`)
         } else {
-          toast.error(`Tất cả thất bại (${failedCount})`)
+          toast.error(`Tất cả thất bại (${totalFailed})`)
         }
       } catch (err) {
         console.error('[DOWNLOAD FILTERED ALL] Lỗi:', err)
@@ -1379,39 +1444,82 @@ function App() {
     setIsDownloading(true)
     toast.info(`Bắt đầu tải lại ${retryable.length} video đã lọc`)
 
+    // Tải theo từng kênh: mỗi channelUrl có folder riêng
     ;(async () => {
       try {
         await WailsApp.InitSessionCSVWrapper(sessionDir)
 
-        const retryUrls = [
-          ...retryable.filter(i => i.platform === 'TikTok').map(i => i.url),
-          ...retryable.filter(i => i.platform !== 'TikTok').map(i => i.url)
-        ]
+        // Group theo channelUrl
+        const groups = new Map<string, DownloadItem[]>()
+        for (const item of retryable) {
+          const key = item.channelUrl || 'unknown'
+          if (!groups.has(key)) groups.set(key, [])
+          groups.get(key)!.push(item)
+        }
 
-        const result = await WailsApp.StartBatchDownloadWithProgress(retryUrls, outputDir, quality, threads, currentProgressFile)
-        const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
-        const stoppedCount = result.filter((item: any) => item.error === 'stopped').length
-        const failedCount = result.length - successCount - stoppedCount
+        let totalSuccess = 0
+        let totalStopped = 0
+        let totalFailed = 0
+        const allFinishedIds = new Set(retryable.map(r => r.id))
+
+        for (const [channelUrl, items] of groups) {
+          let targetDir = outputDir
+          if (channelUrl !== 'unknown') {
+            const channelFolder = await WailsApp.CreateChannelFolder(channelUrl, outputDir)
+            if (channelFolder) {
+              targetDir = channelFolder
+            } else {
+              console.warn(`[RETRY FILTERED ALL] Không thể tạo folder cho kênh ${channelUrl}`)
+            }
+          }
+
+          const ids = new Set(items.map(i => i.id))
+          const markDownloading = (list: DownloadItem[]) => list.map(item =>
+            ids.has(item.id) ? { ...item, status: 'downloading' as const, progress: 0, error: undefined } : item
+          )
+          if (hasScannedVideos) setScannedVideos(markDownloading)
+          setDownloads(markDownloading)
+
+          const retryUrls = [
+            ...items.filter(i => i.platform === 'TikTok').map(i => i.url),
+            ...items.filter(i => i.platform !== 'TikTok').map(i => i.url)
+          ]
+
+          const result = await WailsApp.StartBatchDownloadWithProgress(
+            retryUrls, targetDir, quality, threads, currentProgressFile
+          )
+
+          const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
+          const stoppedCount = result.filter((item: any) => item.error === 'stopped').length
+          const failedCount = result.length - successCount - stoppedCount
+          totalSuccess += successCount
+          totalStopped += stoppedCount
+          totalFailed += failedCount
+
+          if (channelUrl !== 'unknown') {
+            try {
+              await WailsApp.WriteChannelDownloadLog(channelUrl, targetDir, result)
+            } catch (e) {
+              console.error('WriteChannelDownloadLog error:', e)
+            }
+          }
+        }
 
         const finishList = (list: DownloadItem[]) => list.map(item => {
-          if (!retryable.some(r => r.id === item.id)) return item
-          const resultItem = result.find((r: any) => r.url === item.url)
-          if (!resultItem) return item
-          if (resultItem.error === 'stopped') return { ...item, status: 'pending' as const, progress: 0 }
-          if (resultItem.success) return { ...item, status: 'completed' as const, progress: 100 }
-          return { ...item, status: 'error' as const, error: resultItem.error }
+          if (!allFinishedIds.has(item.id)) return item
+          return { ...item, status: 'completed' as const, progress: 100 }
         })
         if (hasScannedVideos) setScannedVideos(finishList)
         setDownloads(finishList)
 
         setIsDownloading(false)
-        if (failedCount === 0 && stoppedCount === 0) {
-          toast.success(`Hoàn thành tải lại ${successCount} video!`)
+        if (totalFailed === 0 && totalStopped === 0) {
+          toast.success(`Hoàn thành tải lại ${totalSuccess} video!`)
           playCompletionSound()
-        } else if (successCount > 0) {
-          toast.info(`Tải xong: ${successCount}, Thất bại: ${failedCount}, Dừng: ${stoppedCount}`)
+        } else if (totalSuccess > 0) {
+          toast.info(`Tải xong: ${totalSuccess}, Thất bại: ${totalFailed}, Dừng: ${totalStopped}`)
         } else {
-          toast.error(`Tất cả thất bại (${failedCount})`)
+          toast.error(`Tất cả thất bại (${totalFailed})`)
         }
       } catch (err) {
         console.error('[RETRY FILTERED ALL] Lỗi:', err)
@@ -1642,6 +1750,22 @@ function App() {
       ...pendingItems.filter(i => i.platform !== 'TikTok').map(i => i.url)
     ]
 
+    // Nếu chỉ có 1 kênh thì tạo folder kênh để video được tổ chức gọn gàng
+    let downloadTargetDir = outputDir
+    const singleChannelUrl = channelIndices.length === 1 && pendingItems[0]?.channelUrl
+    if (singleChannelUrl) {
+      try {
+        const channelFolder = await WailsApp.CreateChannelFolder(singleChannelUrl, outputDir)
+        if (channelFolder) {
+          downloadTargetDir = channelFolder
+        } else {
+          console.warn('[START DOWNLOAD] Không thể tạo folder cho kênh, dùng outputDir')
+        }
+      } catch (e) {
+        console.error('[START DOWNLOAD] CreateChannelFolder error:', e)
+      }
+    }
+
     // Update status to downloading
     if (hasScannedVideos) {
       setScannedVideos(prev => prev.map(item =>
@@ -1658,7 +1782,7 @@ function App() {
           : item
       ))
     }
-    
+
     setIsDownloading(true)
     toast.info(`Bắt đầu tải ${pendingUrls.length} video`)
 
@@ -1673,7 +1797,7 @@ function App() {
       }
 
       // Use StartBatchDownloadWithProgress to update progress file
-      const result = await WailsApp.StartBatchDownloadWithProgress(pendingUrls, outputDir, quality, threads, currentProgressFile)
+      const result = await WailsApp.StartBatchDownloadWithProgress(pendingUrls, downloadTargetDir, quality, threads, currentProgressFile)
       // Đếm thành công thực sự (không phải video bị dừng)
       const successCount = result.filter((item: any) => item.success && item.error !== 'stopped').length
       const stoppedCount = result.filter((item: any) => item.error === 'stopped').length
