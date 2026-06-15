@@ -81,18 +81,23 @@ jobs:
           npm ci
           npm run build
           cd ..
-          wails build --platform windows/amd64
+          wails build --platform windows/amd64 -nsis
         shell: pwsh
 
       - name: Compute SHA256 checksum
         run: |
           $exe = "main-app/build/bin/MASYS.video.downloader.exe"
+          $installer = "main-app/build/bin/MASYS video downloader-amd64-installer.exe"
           if (-not (Test-Path $exe)) {
             Write-Error "File not found: $exe"
             exit 1
           }
-          $checksum = (Get-FileHash -Algorithm SHA256 $exe | Select-Object -ExpandProperty Hash).ToLower()
-          Write-Output "$checksum  MASYS.video.downloader.exe" | Out-File -FilePath "SHA256SUMS.txt" -Encoding utf8
+          $checksums = @()
+          if (Test-Path $installer) {
+            $checksums += "$((Get-FileHash $installer SHA256).Hash.ToLower())  MASYS video downloader-amd64-installer.exe"
+          }
+          $checksums += "$((Get-FileHash $exe SHA256).Hash.ToLower())  MASYS.video.downloader.exe"
+          $checksums | Out-File -FilePath "SHA256SUMS.txt" -Encoding utf8
           Get-Content "SHA256SUMS.txt"
         shell: pwsh
 
@@ -103,6 +108,7 @@ jobs:
           name: ${{ steps.vars.outputs.tag }}
           files: |
             main-app/build/bin/MASYS.video.downloader.exe
+            main-app/build/bin/MASYS*.exe
             SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -5754,7 +5754,7 @@ const (
 
 // appVersion is embedded directly into the binary at build time.
 // Update this value for each release, and keep wails.json in sync.
-const appVersion = "1.1.0"
+const appVersion = "1.1.2"
 
 type UpdateInfo struct {
 	HasUpdate  bool   `json:"hasUpdate"`
@@ -6005,23 +6005,54 @@ func (a *App) stageUpdate(newExeData []byte, filename string, newVersion string)
 		return fmt.Errorf("khong the ghi file tam: %v", err)
 	}
 
-	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+	script := fmt.Sprintf(`$ErrorActionPreference = 'Continue'
 $exePath = '%s'
 $newExe = '%s'
 $newVersion = '%s'
-Start-Sleep -Seconds 2
+$errorLog = Join-Path $env:TEMP "MASYS-Updater\update-error.log"
+
+# Wait for the old app to fully exit
+Start-Sleep -Seconds 3
+
+# Try to copy with retries
+$copySuccess = $false
 $retry = 0
-while ($retry -lt 5) {
+while ($retry -lt 10) {
     try {
-        Copy-Item -Path $newExe -Destination $exePath -Force
+        Copy-Item -Path $newExe -Destination $exePath -Force -ErrorAction Stop
+        $copySuccess = $true
         break
     } catch {
         Start-Sleep -Seconds 2
         $retry++
     }
 }
+
+if ($copySuccess) {
+    # Verify the copy by comparing file hash
+    try {
+        $oldHash = (Get-FileHash $exePath -Algorithm SHA256 -ErrorAction Stop).Hash
+        $newHash = (Get-FileHash $newExe -Algorithm SHA256 -ErrorAction Stop).Hash
+        if ($oldHash -eq $newHash) {
+            # Clean up temp dir and launch
+            Remove-Item -Path (Split-Path $newExe -Parent) -Recurse -Force -ErrorAction SilentlyContinue
+            Start-Process $exePath
+            exit 0
+        }
+    } catch {}
+
+    # Hash mismatch or error - log and fall through to error dialog
+    "$([datetime]::Now) Copy verification failed (hash mismatch or error): $_" | Out-File -FilePath $errorLog -Append
+}
+
+# Copy failed or hash mismatch — show error dialog, DO NOT restart old app
+$msg = "Khong the cap nhat app len $newVersion." + [char]10 + [char]10 + "Nguyen nhan: khong the ghi de file dang chay (thuong la do quyen ghi vao Program Files)." + [char]10 + [char]10 + "Vui long tai file moi tu:" + [char]10 + "github.com/Bach1711/New-batch-downloader/releases" + [char]10 + "va thay the thu cong."
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.MessageBox]::Show($msg, "Loi cap nhat - $newVersion", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+
+# Clean up temp
 Remove-Item -Path (Split-Path $newExe -Parent) -Recurse -Force -ErrorAction SilentlyContinue
-Start-Process $exePath
+exit 1
 `, strings.ReplaceAll(exePath, "'", "''"), strings.ReplaceAll(newExePath, "'", "''"), newVersion)
 
 	scriptPath := filepath.Join(updateDir, "update.ps1")
