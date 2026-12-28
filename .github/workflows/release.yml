@@ -50,7 +50,7 @@ jobs:
             exit 1
           }
           Write-Output "yt-dlp.exe: $($ytdlp.Length) bytes - OK"
-          curl.exe -sL "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-06-09-13-57/ffmpeg-n7.1.4-9-gc06af95f12-win64-gpl-7.1.zip" -o "ffmpeg.zip"
+          curl.exe -sL "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -o "ffmpeg.zip"
           if ((Get-Item "ffmpeg.zip").Length -lt 1MB) {
             Write-Error "ffmpeg.zip too small, download failed"
             exit 1
