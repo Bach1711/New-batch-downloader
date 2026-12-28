@@ -10,6 +10,7 @@ import {
   EditorLogEvent,
   EditorProgressEvent,
   EditorQueueDoneEvent,
+  ExternalChannelImport,
   FilterMode,
   MergeChannelItem,
   MergeSettings,
@@ -18,9 +19,12 @@ import {
 interface ShortsMergerTabProps {
   onRunningChange?: (running: boolean) => void
   onSpeedChange?: (speed: number) => void
+  incomingImport?: ExternalChannelImport | null
+  onIncomingImported?: (addedCount: number) => void
 }
 
 const SPEED_PRESETS = [1.0, 1.1, 1.15, 1.2, 1.25]
+const CONCURRENCY_OPTIONS = [1, 2, 3, 4]
 
 const FILTER_OPTIONS: Array<{ val: FilterMode; label: string; buttonLabel: string }> = [
   { val: 'all', label: 'Tất cả', buttonLabel: 'Trạng thái: Tất cả' },
@@ -40,7 +44,12 @@ function formatEta(etaSec: number): string {
   return `~${mins} phút`
 }
 
-export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMergerTabProps) {
+export function ShortsMergerTab({
+  onRunningChange,
+  onSpeedChange,
+  incomingImport,
+  onIncomingImported,
+}: ShortsMergerTabProps) {
   const [channels, setChannels] = useState<MergeChannelItem[]>([])
   const [filterMode, setFilterMode] = useState<FilterMode>('all')
   const [filterMenuOpen, setFilterMenuOpen] = useState(false)
@@ -62,8 +71,11 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
     minDurationSec: 60,
     resolution: '1080x1920',
     mergeRemainder: true,
+    concurrency: 1,
   })
 
+  const channelsRef = useRef<MergeChannelItem[]>([])
+  const lastHandledImportKeyRef = useRef<number>(0)
   const nextLogIdRef = useRef(1)
   const nextChannelIdRef = useRef(1)
   const toastTimerRef = useRef<number | null>(null)
@@ -96,6 +108,73 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
       return next.length > 400 ? next.slice(next.length - 400) : next
     })
   }
+
+  // Sync channelsRef for external imports
+  useEffect(() => {
+    channelsRef.current = channels
+  }, [channels])
+
+  // Handle external channels sent from Tab Tải Video
+  useEffect(() => {
+    if (!incomingImport || incomingImport.key === lastHandledImportKeyRef.current) return
+    lastHandledImportKeyRef.current = incomingImport.key
+    if (!incomingImport.pairs || incomingImport.pairs.length === 0) return
+
+    let cancelled = false
+    const importPairs = async () => {
+      const existingSrcSet = new Set(channelsRef.current.map((c) => c.srcDir.toLowerCase()))
+      const newItems: MergeChannelItem[] = []
+      let added = 0
+
+      for (const pair of incomingImport.pairs) {
+        const key = pair.srcDir.toLowerCase()
+        if (existingSrcSet.has(key)) continue
+        try {
+          const scanned = await VideoEditorAPI.ScanChannelFolder(
+            pair.srcDir,
+            pair.outDir,
+            settings.minClips
+          )
+          if (cancelled) return
+          existingSrcSet.add(key)
+          const status =
+            (scanned.status as ChannelStatus) || (scanned.totalClips > 0 ? 'queued' : 'empty')
+          newItems.push({
+            id: `ch-${Date.now()}-${nextChannelIdRef.current++}`,
+            name: scanned.name,
+            srcDir: scanned.srcDir,
+            outDir: scanned.outDir,
+            totalClips: scanned.totalClips,
+            usedClips: scanned.usedClips,
+            remainingClips: scanned.remainingClips,
+            doneOutputs: scanned.doneOutputs,
+            estOutputs: scanned.estOutputs,
+            selected: status === 'queued',
+            status,
+            errorCount: 0,
+            etaSec: 0,
+            avgSecPerVideo: 0,
+          })
+          added++
+        } catch (err: any) {
+          appendLog('error', `Không quét được thư mục từ Tab Tải Video (${pair.srcDir}): ${err?.message || err}`)
+        }
+      }
+
+      if (!cancelled) {
+        if (newItems.length > 0) {
+          setChannels((prev) => [...prev, ...newItems])
+          appendLog('info', `Đã nhận ${newItems.length} kênh từ Tab Tải Video vào bảng Ghép Shorts.`)
+        }
+        onIncomingImported?.(added)
+      }
+    }
+
+    importPairs()
+    return () => {
+      cancelled = true
+    }
+  }, [incomingImport, settings.minClips, onIncomingImported])
 
   // Sync running indicator & speed with parent shell
   useEffect(() => {
@@ -379,6 +458,14 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
     setChannels((prev) => prev.map((c) => ({ ...c, selected: false })))
   }
 
+  const handleDeleteSelected = () => {
+    if (isRunning) return
+    const count = channels.filter((c) => c.selected).length
+    if (count === 0) return
+    setChannels((prev) => prev.filter((c) => !c.selected))
+    showToast(`Đã xóa ${count} kênh đang chọn khỏi danh sách`)
+  }
+
   const handleClearQueued = () => {
     if (isRunning) return
     setChannels((prev) => prev.filter((c) => c.status !== 'queued'))
@@ -431,12 +518,15 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
       minDurationSec: settings.minDurationSec,
       resolution: settings.resolution,
       mergeRemainder: settings.mergeRemainder,
+      concurrency: settings.concurrency,
     })
 
     try {
       setIsRunning(true)
       setStopRequested(false)
-      setLiveStatusText(`Đang khởi động hàng đợi (${tasks.length} kênh)...`)
+      setLiveStatusText(
+        `Đang khởi động hàng đợi (${tasks.length} kênh • ${Math.min(settings.concurrency, tasks.length)} luồng)...`
+      )
       await VideoEditorAPI.StartMergeQueue(tasks, cfg)
     } catch (err: any) {
       setIsRunning(false)
@@ -469,16 +559,28 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
   }, [channels, filterMode])
 
   const queuedCount = channels.filter((c) => c.status === 'queued').length
+  const runningChannels = channels.filter((c) => c.status === 'running')
   const doneCount = channels.filter((c) => c.status === 'done').length
   const totalErrors = channels.reduce((sum, c) => sum + (c.errorCount || 0), 0)
+  const selectedCount = channels.filter((c) => c.selected).length
   const selectedPending = channels.filter(
     (c) => c.selected && c.status !== 'done' && c.status !== 'empty'
   )
-  const anyChecked = channels.some((c) => c.selected)
+  const anyChecked = selectedCount > 0
   const totalEstRemaining = selectedPending.reduce(
     (sum, c) => sum + Math.max(0, c.estOutputs - c.doneOutputs),
     0
   )
+
+  const computedLiveStatus = useMemo(() => {
+    if (isRunning && !stopRequested && runningChannels.length > 1) {
+      const parts = runningChannels.map(
+        (ch) => `${ch.name}${ch.currentFile ? ` (${ch.currentFile})` : ''}`
+      )
+      return `Đang chạy ${runningChannels.length} luồng: ${parts.join(' | ')}`
+    }
+    return liveStatusText
+  }, [isRunning, stopRequested, runningChannels, liveStatusText])
 
   const activeFilterOption =
     FILTER_OPTIONS.find((opt) => opt.val === filterMode) || FILTER_OPTIONS[0]
@@ -620,6 +722,45 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
                   </div>
                 </div>
 
+                <div className="space-y-1.5 text-xs text-slate-300">
+                  <div className="flex items-center justify-between">
+                    <label>Số kênh chạy song song</label>
+                    <span className="text-[11px] text-cyan-300 font-semibold">
+                      {settings.concurrency} luồng
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {CONCURRENCY_OPTIONS.map((n) => {
+                      const active = settings.concurrency === n
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          disabled={isRunning}
+                          onClick={() => {
+                            setSettings((prev) => ({ ...prev, concurrency: n }))
+                            showToast(`Đã đặt chạy song song: ${n} luồng`)
+                          }}
+                          className={`py-1.5 rounded-md text-[11px] font-semibold border transition-colors disabled:opacity-45 ${
+                            active
+                              ? 'bg-blue-600 border-blue-500 text-white'
+                              : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500'
+                          }`}
+                        >
+                          {n} luồng
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <p className="text-[10.5px] text-slate-400 leading-snug">
+                    {settings.concurrency === 1
+                      ? '1 luồng: ổn định nhất khi treo máy nhiều giờ.'
+                      : settings.concurrency === 2
+                      ? '2 luồng (Khuyên dùng): cân bằng tốt giữa tốc độ và GPU.'
+                      : '3–4 luồng: chỉ nên bật khi GPU khỏe + RAM ≥ 16GB; quá tải dễ chậm hơn.'}
+                  </p>
+                </div>
+
                 <div className="flex items-center justify-between text-xs text-slate-300">
                   <label htmlFor="sm-res">Khung hình đầu ra</label>
                   <select
@@ -684,6 +825,16 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
           >
             <span>☐</span>
             <span>Bỏ chọn tất cả</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isRunning || selectedCount === 0}
+            onClick={handleDeleteSelected}
+            className="h-9 px-4 rounded-xl bg-rose-600/85 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span>🗑</span>
+            <span>Xóa chọn ({selectedCount})</span>
           </button>
 
           <button
@@ -921,8 +1072,8 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
               {channels.length} kênh | {doneCount} hoàn thành | {totalErrors} lỗi
             </span>
             <div className="flex items-center gap-4 min-w-0">
-              <span className="text-slate-300 truncate max-w-md" title={liveStatusText}>
-                {liveStatusText}
+              <span className="text-slate-300 truncate max-w-md" title={computedLiveStatus}>
+                {computedLiveStatus}
               </span>
               <button
                 type="button"
@@ -975,9 +1126,11 @@ export function ShortsMergerTab({ onRunningChange, onSpeedChange }: ShortsMerger
             {isRunning
               ? stopRequested
                 ? '⏳ Đang hoàn tất video hiện tại để dừng...'
+                : settings.concurrency > 1
+                ? `⚙ Đang chạy ${Math.min(settings.concurrency, Math.max(runningChannels.length, selectedPending.length))} luồng song song... (${selectedPending.length} kênh còn lại)`
                 : `⚙ Đang chạy một lèo... (${selectedPending.length} kênh còn lại)`
               : selectedPending.length > 0
-              ? `▶ Bắt đầu ghép (${selectedPending.length} kênh • ~${totalEstRemaining} video)`
+              ? `▶ Bắt đầu ghép (${selectedPending.length} kênh • ~${totalEstRemaining} video${settings.concurrency > 1 ? ` • ${settings.concurrency} luồng` : ''})`
               : '▶ Bắt đầu ghép (0 kênh)'}
           </button>
 

@@ -185,3 +185,89 @@ func TestShortsEditorEndToEnd(t *testing.T) {
 		t.Errorf("expected usedClips=%d doneOutputs=1 after rescan, got %+v", len(rec.Clips), info2)
 	}
 }
+
+func TestShortsEditorConcurrencyAndSessionHelper(t *testing.T) {
+	if got := gpuTimeoutForConcurrency(1).Seconds(); got != 150 {
+		t.Errorf("expected 150s for 1 thread, got %.0fs", got)
+	}
+	if got := gpuTimeoutForConcurrency(2).Seconds(); got != 240 {
+		t.Errorf("expected 240s for 2 threads, got %.0fs", got)
+	}
+	if got := gpuTimeoutForConcurrency(3).Seconds(); got != 300 {
+		t.Errorf("expected 300s for 3 threads, got %.0fs", got)
+	}
+	if got := gpuTimeoutForConcurrency(4).Seconds(); got != 360 {
+		t.Errorf("expected 360s for 4 threads, got %.0fs", got)
+	}
+
+	ed := NewVideoEditor()
+	ed.detectCapabilities()
+	if ed.cachedFFmpeg == "" {
+		t.Skip("ffmpeg not found")
+	}
+
+	tmpDir := t.TempDir()
+	// Verify SetActiveSessionDirectory creates directory and resets globalSession cleanly
+	sessDir := filepath.Join(tmpDir, "session_ch2")
+	globalSession.isActive = true
+	globalSession.filePath = "dummy.csv"
+	if err := ed.SetActiveSessionDirectory(sessDir, true); err != nil {
+		t.Fatalf("SetActiveSessionDirectory failed: %v", err)
+	}
+	if userSelectedSessionDir != sessDir {
+		t.Errorf("expected userSelectedSessionDir=%q, got %q", sessDir, userSelectedSessionDir)
+	}
+	if globalSession.isActive {
+		t.Errorf("expected globalSession.isActive to be reset to false")
+	}
+
+	// Build 2 independent channels and merge them concurrently with Concurrency=2
+	tasks := make([]ShortsChannelTask, 0, 2)
+	for ch := 1; ch <= 2; ch++ {
+		srcDir := filepath.Join(tmpDir, fmt.Sprintf("channel_%d", ch), "src")
+		outDir := filepath.Join(tmpDir, fmt.Sprintf("channel_%d", ch), "out")
+		if err := os.MkdirAll(srcDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= 5; i++ {
+			clip := filepath.Join(srcDir, fmt.Sprintf("clip_%d.mp4", i))
+			cmd := exec.Command(ed.cachedFFmpeg,
+				"-hide_banner", "-y", "-v", "error",
+				"-f", "lavfi", "-i", "testsrc=size=360x640:rate=30:duration=13",
+				"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=13",
+				"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+				"-c:a", "aac", "-shortest", clip,
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("gen clip ch%d-%d failed: %v (%s)", ch, i, err, string(out))
+			}
+		}
+		tasks = append(tasks, ShortsChannelTask{
+			ID:     fmt.Sprintf("ch-%d", ch),
+			Name:   fmt.Sprintf("Channel %d", ch),
+			SrcDir: srcDir,
+			OutDir: outDir,
+		})
+	}
+
+	settings := normalizeSettings(ShortsMergeSettings{
+		Speed:          1.1,
+		MinClips:       5,
+		MinDurationSec: 60,
+		Resolution:     "1080x1920",
+		MergeRemainder: true,
+		Concurrency:    2,
+	})
+	ed.runQueue(tasks, settings)
+
+	for _, task := range tasks {
+		hist := loadMergeHistory(task.OutDir)
+		if len(hist.Outputs) != 1 {
+			t.Fatalf("channel %s: expected 1 merged output, got %d", task.Name, len(hist.Outputs))
+		}
+		outFile := filepath.Join(task.OutDir, hist.Outputs[0].FileName)
+		if st, err := os.Stat(outFile); err != nil || st.Size() < 1024 {
+			t.Fatalf("channel %s: invalid output file %s: %v", task.Name, outFile, err)
+		}
+	}
+}

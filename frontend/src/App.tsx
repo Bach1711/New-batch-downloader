@@ -1,7 +1,15 @@
-import { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Toaster, toast } from 'sonner'
 import * as WailsApp from '../wailsjs/go/main/App'
+import * as VideoEditorAPI from '../wailsjs/go/main/VideoEditor'
 import { EventsOn } from '../wailsjs/runtime/runtime'
+import { DownloadFolderModal } from './editor/DownloadFolderModal'
+import { DownloadFolderRow } from './editor/types'
+
+interface AppProps {
+  onChannelDownloaded?: (info: { channelUrl: string; folderPath: string; successCount: number }) => void
+  downloadedChannelsBanner?: React.ReactNode
+}
 
 interface DownloadItem {
   id: number
@@ -20,9 +28,14 @@ interface DownloadItem {
   title?: string
 }
 
-function App() {
+function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
   const [outputDir, setOutputDir] = useState('')
   const [sessionDir, setSessionDir] = useState('')
+  const [folderRows, setFolderRows] = useState<DownloadFolderRow[]>([])
+  const [createChannelSubfolder, setCreateChannelSubfolder] = useState(true)
+  const [folderModalOpen, setFolderModalOpen] = useState(false)
+  const folderRowsRef = useRef<DownloadFolderRow[]>([])
+  const createChannelSubfolderRef = useRef<boolean>(true)
   const [downloads, setDownloads] = useState<DownloadItem[]>([])
   const [isDownloading, setIsDownloading] = useState(false)
   const [nextId, setNextId] = useState(1)
@@ -126,6 +139,62 @@ function App() {
   useEffect(() => { currentSessionRef.current = currentSession }, [currentSession])
   useEffect(() => { downloadsRef.current = downloads }, [downloads])
   useEffect(() => { hasScannedVideosRef.current = hasScannedVideos }, [hasScannedVideos])
+  useEffect(() => { folderRowsRef.current = folderRows }, [folderRows])
+  useEffect(() => { createChannelSubfolderRef.current = createChannelSubfolder }, [createChannelSubfolder])
+
+  // Helpers for per-channel multi-folder mapping (row #1 = default / shared fallback)
+  const getVideoDirForChannel = (channelIdx1Based: number): string => {
+    const rows = folderRowsRef.current
+    if (rows.length === 0) return outputDir
+    const targetRow = rows[channelIdx1Based - 1]
+    return targetRow?.videoDir?.trim() || rows[0]?.videoDir?.trim() || outputDir
+  }
+
+  const getSessionDirForChannel = (channelIdx1Based: number): string => {
+    const rows = folderRowsRef.current
+    if (rows.length === 0) return sessionDir
+    const targetRow = rows[channelIdx1Based - 1]
+    return targetRow?.sessionDir?.trim() || rows[0]?.sessionDir?.trim() || sessionDir
+  }
+
+  const hasMultipleSessionDirs = (): boolean => {
+    const unique = new Set(
+      folderRowsRef.current.map(r => r.sessionDir.trim().toLowerCase()).filter(Boolean)
+    )
+    return unique.size > 1
+  }
+
+  const resolveTargetDirForChannel = async (channelUrl: string, channelIdx1Based: number): Promise<string> => {
+    const baseDir = getVideoDirForChannel(channelIdx1Based)
+    if (!baseDir) return ''
+    if (createChannelSubfolderRef.current && channelUrl && channelUrl !== 'unknown') {
+      const sub = await WailsApp.CreateChannelFolder(channelUrl, baseDir)
+      if (sub) return sub
+    }
+    return baseDir
+  }
+
+  const handleSaveDownloadFolders = async (rows: DownloadFolderRow[], shouldCreateSubfolder: boolean) => {
+    setFolderRows(rows)
+    setCreateChannelSubfolder(shouldCreateSubfolder)
+    const primaryVideo = rows[0]?.videoDir?.trim() || ''
+    const primarySession = rows[0]?.sessionDir?.trim() || ''
+    setOutputDir(primaryVideo)
+    setSessionDir(primarySession)
+    try {
+      await VideoEditorAPI.SetActiveSessionDirectory(primarySession, false)
+    } catch (e) {
+      console.error('SetActiveSessionDirectory error:', e)
+    }
+    setFolderModalOpen(false)
+    const vCount = rows.filter(r => r.videoDir.trim() !== '').length
+    const sCount = rows.filter(r => r.sessionDir.trim() !== '').length
+    if (vCount <= 1) {
+      toast.success('Đã chọn thư mục lưu chung cho tất cả kênh')
+    } else {
+      toast.success(`Đã cấu hình ${vCount} thư mục Video & ${sCount} thư mục Session theo từng kênh`)
+    }
+  }
 
   // Save session before window closes
   useEffect(() => {
@@ -713,9 +782,10 @@ function App() {
             successCount++
 
             // Create progress file for this channel immediately after scanning
-            if (outputDir) {
+            const chVideoDir = getVideoDirForChannel(i + 1)
+            if (chVideoDir) {
               try {
-                const csvPath = await WailsApp.CreateChannelProgressCsv(channelUrl, outputDir, uniqueUrls)
+                const csvPath = await WailsApp.CreateChannelProgressCsv(channelUrl, chVideoDir, uniqueUrls)
                 if (csvPath) {
                   toast.info(`Đã lưu danh sách: progress.csv`)
                   setCurrentProgressFile(csvPath)
@@ -959,14 +1029,27 @@ function App() {
       return
     }
 
-    // Tạo folder cho kênh
-    const channelFolder = await WailsApp.CreateChannelFolder(currentChannelUrl, outputDir)
+    // Tạo/lấy folder đích cho kênh (hỗ trợ 1 thư mục chung hoặc thư mục riêng theo từng dòng)
+    const channelFolder = await resolveTargetDirForChannel(currentChannelUrl, currentChannelIdx)
     if (!channelFolder) {
       toast.error('Không thể tạo thư mục kênh')
       cycleCurrentChannelIndexRef.current = currentIndex + 1
       setCycleCurrentChannelIndex(currentIndex + 1)
       setTimeout(() => processNextChannelInCycle(), 500)
       return
+    }
+
+    // Nếu người dùng cấu hình nhiều thư mục Session riêng cho từng kênh, chuyển active SessionDir sang đúng dòng của kênh này
+    if (hasMultipleSessionDirs()) {
+      const chSessionDir = getSessionDirForChannel(currentChannelIdx)
+      if (chSessionDir) {
+        try {
+          await VideoEditorAPI.SetActiveSessionDirectory(chSessionDir, true)
+          await WailsApp.InitSessionCSVWrapper(chSessionDir)
+        } catch (e) {
+          console.error('Per-channel session switch error:', e)
+        }
+      }
     }
 
     setDownloads(channelVideos.map(v => ({ ...v, status: 'downloading' as const })))
@@ -1039,6 +1122,15 @@ function App() {
 
       // Write channel log file vào folder kênh
       await WailsApp.WriteChannelDownloadLog(currentChannelUrl, channelFolder, result)
+
+      // Thông báo kênh vừa tải xong để hiện nút đưa sang bảng Ghép Shorts
+      if (successCount > 0) {
+        onChannelDownloaded?.({
+          channelUrl: currentChannelUrl,
+          folderPath: channelFolder,
+          successCount,
+        })
+      }
 
       // Move to next channel
       // Kiểm tra stop flag trước khi chuyển kênh
@@ -1298,16 +1390,28 @@ function App() {
         const channelFolders: string[] = []
 
         for (const [channelUrl, items] of groups) {
-          // Tạo folder cho kênh (giống channel cycling). Nếu channelUrl = 'unknown'
-          // thì lưu thẳng vào outputDir.
-          let targetDir = outputDir
+          // Lấy thư mục đích cho kênh (1 dòng chung hoặc nhiều dòng theo thứ tự kênh)
+          const chIdx = items[0]?.channelIndex || 1
+          let targetDir = getVideoDirForChannel(chIdx)
           if (channelUrl !== 'unknown') {
-            const channelFolder = await WailsApp.CreateChannelFolder(channelUrl, outputDir)
+            const channelFolder = await resolveTargetDirForChannel(channelUrl, chIdx)
             if (channelFolder) {
               targetDir = channelFolder
               channelFolders.push(channelFolder)
             } else {
               console.warn(`[DOWNLOAD FILTERED ALL] Không thể tạo folder cho kênh ${channelUrl}`)
+            }
+          }
+
+          if (hasMultipleSessionDirs()) {
+            const chSessionDir = getSessionDirForChannel(chIdx)
+            if (chSessionDir) {
+              try {
+                await VideoEditorAPI.SetActiveSessionDirectory(chSessionDir, true)
+                await WailsApp.InitSessionCSVWrapper(chSessionDir)
+              } catch (e) {
+                console.error('Per-channel session switch error:', e)
+              }
             }
           }
 
@@ -1355,6 +1459,14 @@ function App() {
             } catch (e) {
               console.error('WriteChannelDownloadLog error:', e)
             }
+          }
+
+          if (successCount > 0 && targetDir) {
+            onChannelDownloaded?.({
+              channelUrl: channelUrl === 'unknown' ? targetDir : channelUrl,
+              folderPath: targetDir,
+              successCount,
+            })
           }
         }
 
@@ -1463,13 +1575,26 @@ function App() {
         const allFinishedIds = new Set(retryable.map(r => r.id))
 
         for (const [channelUrl, items] of groups) {
-          let targetDir = outputDir
+          const chIdx = items[0]?.channelIndex || 1
+          let targetDir = getVideoDirForChannel(chIdx)
           if (channelUrl !== 'unknown') {
-            const channelFolder = await WailsApp.CreateChannelFolder(channelUrl, outputDir)
+            const channelFolder = await resolveTargetDirForChannel(channelUrl, chIdx)
             if (channelFolder) {
               targetDir = channelFolder
             } else {
               console.warn(`[RETRY FILTERED ALL] Không thể tạo folder cho kênh ${channelUrl}`)
+            }
+          }
+
+          if (hasMultipleSessionDirs()) {
+            const chSessionDir = getSessionDirForChannel(chIdx)
+            if (chSessionDir) {
+              try {
+                await VideoEditorAPI.SetActiveSessionDirectory(chSessionDir, true)
+                await WailsApp.InitSessionCSVWrapper(chSessionDir)
+              } catch (e) {
+                console.error('Per-channel session switch error:', e)
+              }
             }
           }
 
@@ -1502,6 +1627,14 @@ function App() {
             } catch (e) {
               console.error('WriteChannelDownloadLog error:', e)
             }
+          }
+
+          if (successCount > 0 && targetDir) {
+            onChannelDownloaded?.({
+              channelUrl: channelUrl === 'unknown' ? targetDir : channelUrl,
+              folderPath: targetDir,
+              successCount,
+            })
           }
         }
 
@@ -1750,12 +1883,13 @@ function App() {
       ...pendingItems.filter(i => i.platform !== 'TikTok').map(i => i.url)
     ]
 
-    // Nếu chỉ có 1 kênh thì tạo folder kênh để video được tổ chức gọn gàng
-    let downloadTargetDir = outputDir
+    // Nếu chỉ có 1 kênh thì lấy thư mục tương ứng theo dòng kênh
+    const singleChannelIdx = channelIndices.length === 1 ? channelIndices[0] : 1
+    let downloadTargetDir = getVideoDirForChannel(singleChannelIdx)
     const singleChannelUrl = channelIndices.length === 1 && pendingItems[0]?.channelUrl
     if (singleChannelUrl) {
       try {
-        const channelFolder = await WailsApp.CreateChannelFolder(singleChannelUrl, outputDir)
+        const channelFolder = await resolveTargetDirForChannel(singleChannelUrl, singleChannelIdx)
         if (channelFolder) {
           downloadTargetDir = channelFolder
         } else {
@@ -1845,6 +1979,14 @@ function App() {
 
       toast.success(`Đã hoàn thành batch: ${successCount}/${result.length} video${failedCount > 0 ? `, lỗi ${failedCount}` : ''}${stoppedCount > 0 ? `, dừng ${stoppedCount}` : ''}`)
       playCompletionSound()
+
+      if (successCount > 0 && downloadTargetDir) {
+        onChannelDownloaded?.({
+          channelUrl: typeof singleChannelUrl === 'string' && singleChannelUrl ? singleChannelUrl : downloadTargetDir,
+          folderPath: downloadTargetDir,
+          successCount,
+        })
+      }
 
       // Reset progress file after download completes
       setCurrentProgressFile('')
@@ -1968,13 +2110,22 @@ function App() {
         <SettingsBar
           outputDir={outputDir}
           sessionDir={sessionDir}
+          folderRows={folderRows}
           quality={quality}
           threads={threads}
           isDownloading={isDownloading}
-          onSelectDirectory={handleSelectDirectory}
-          onSelectSessionDirectory={handleSelectSessionDirectory}
+          onOpenFolderModal={() => setFolderModalOpen(true)}
           onQualityChange={setQuality}
           onThreadsChange={(v) => setThreads(Number(v))}
+        />
+
+        {/* Combined Multi-Row Video & Session Folder Modal */}
+        <DownloadFolderModal
+          open={folderModalOpen}
+          initialRows={folderRows}
+          initialCreateSubfolder={createChannelSubfolder}
+          onClose={() => setFolderModalOpen(false)}
+          onSave={handleSaveDownloadFolders}
         />
 
         {/* Import Buttons */}
@@ -2015,6 +2166,9 @@ function App() {
           pausedSession={pausedSession}
           currentSession={currentSession}
         />
+
+        {/* Downloaded Channels -> Quick Send to Shorts Merger Banner */}
+        {downloadedChannelsBanner}
 
         {/* Quick Add */}
         <QuickAddSection
@@ -2162,76 +2316,88 @@ function App() {
 function SettingsBar({
   outputDir,
   sessionDir,
+  folderRows,
   quality,
   threads,
   isDownloading,
-  onSelectDirectory,
-  onSelectSessionDirectory,
+  onOpenFolderModal,
   onQualityChange,
   onThreadsChange
 }: {
   outputDir: string
   sessionDir: string
+  folderRows: DownloadFolderRow[]
   quality: string
   threads: number
   isDownloading: boolean
-  onSelectDirectory: () => void
-  onSelectSessionDirectory: () => void
+  onOpenFolderModal: () => void
   onQualityChange: (v: string) => void
   onThreadsChange: (v: string) => void
 }) {
+  const videoRowCount = folderRows.filter((r) => r.videoDir.trim() !== '').length
+  const sessionRowCount = folderRows.filter((r) => r.sessionDir.trim() !== '').length
+  const isMultiRow = videoRowCount > 1 || sessionRowCount > 1
+
   return (
     <div className="bg-slate-800/80 backdrop-blur rounded-2xl p-4 shadow-xl border border-slate-700">
       <div className="flex items-center gap-4 flex-wrap">
-        {/* Thư mục lưu video */}
-        <div className="flex-1 min-w-[250px]">
-          <label className="text-xs text-slate-400 mb-1 block">Thư mục lưu Video</label>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={outputDir}
-              placeholder="Chọn thư mục..."
-              className="flex-1 bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-sm
-                         focus:outline-none focus:ring-2 focus:ring-cyan-500 placeholder-slate-500"
-              readOnly
-            />
+        {/* Gộp chung chọn Thư mục lưu Video & Thư mục Session */}
+        <div className="flex-1 min-w-[300px]">
+          <label className="text-xs text-slate-400 mb-1 block">
+            Thư mục lưu Video &amp; File Session
+          </label>
+          <div className="flex items-center gap-2.5">
             <button
-              onClick={onSelectDirectory}
+              type="button"
+              onClick={onOpenFolderModal}
               disabled={isDownloading}
-              className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 active:scale-95
-                         disabled:bg-slate-600 disabled:cursor-not-allowed rounded-lg transition-all"
-              title="Chọn thư mục lưu video"
+              className="h-10 px-4 bg-cyan-600 hover:bg-cyan-500 active:scale-95
+                         disabled:bg-slate-600 disabled:cursor-not-allowed rounded-lg text-sm font-semibold
+                         transition-all inline-flex items-center gap-2 shrink-0 shadow-md shadow-cyan-900/30"
+              title="Mở bảng chọn thư mục lưu Video (xanh) & File Session (cam)"
             >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-              </svg>
+              <span>📂</span>
+              <span>Chọn thư mục lưu</span>
             </button>
-          </div>
-        </div>
 
-        {/* Thư mục lưu Session */}
-        <div className="flex-1 min-w-[250px]">
-          <label className="text-xs text-slate-400 mb-1 block">Thư mục lưu File Session</label>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={sessionDir}
-              placeholder="Chọn nơi lưu file Session..."
-              className="flex-1 bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-sm
-                         focus:outline-none focus:ring-2 focus:ring-amber-500 placeholder-slate-500"
-              readOnly
-            />
-            <button
-              onClick={onSelectSessionDirectory}
-              disabled={isDownloading}
-              className="px-4 py-2 bg-amber-600 hover:bg-amber-500 active:scale-95
-                         disabled:bg-slate-600 disabled:cursor-not-allowed rounded-lg transition-all"
-              title="Chọn thư mục lưu file Session"
+            <div
+              onClick={() => { if (!isDownloading) onOpenFolderModal() }}
+              className="flex-1 min-w-0 bg-slate-700/50 border border-slate-600 hover:border-slate-500 rounded-lg px-3 py-2 text-xs cursor-pointer transition-colors"
+              title={
+                folderRows.length > 0
+                  ? folderRows
+                      .map((r, i) => `#${i + 1} Video: ${r.videoDir || '(chung)'} | Session: ${r.sessionDir || '(chung)'}`)
+                      .join('\n')
+                  : 'Bấm để chọn thư mục lưu Video & File Session'
+              }
             >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-              </svg>
-            </button>
+              {!outputDir && !sessionDir ? (
+                <span className="text-slate-400">
+                  Chưa chọn — bấm để chọn 1 thư mục chung hoặc nhiều dòng theo từng kênh...
+                </span>
+              ) : isMultiRow ? (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-semibold">
+                    {videoRowCount} thư mục Video
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">
+                    {sessionRowCount} thư mục Session
+                  </span>
+                  <span className="text-slate-400">(ánh xạ theo từng kênh)</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3 truncate">
+                  <span className="truncate text-cyan-200">
+                    <strong className="text-cyan-400">Video:</strong> {outputDir || 'Chưa chọn'}
+                  </span>
+                  {sessionDir && (
+                    <span className="truncate text-amber-200">
+                      <strong className="text-amber-400">Session:</strong> {sessionDir}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

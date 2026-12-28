@@ -12,6 +12,8 @@ export function ScanChannelFolder(arg1:string,arg2:string,arg3:number):Promise<m
 
 export function SelectFolder(arg1:string):Promise<string>;
 
+export function SetActiveSessionDirectory(arg1:string,arg2:boolean):Promise<void>;
+
 export function StartMergeQueue(arg1:Array<main.ShortsChannelTask>,arg2:main.ShortsMergeSettings):Promise<void>;
 
 export function StopMergeQueue():Promise<void>;

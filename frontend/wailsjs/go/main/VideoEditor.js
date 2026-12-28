@@ -22,6 +22,10 @@ export function SelectFolder(arg1) {
   return window['go']['main']['VideoEditor']['SelectFolder'](arg1);
 }
 
+export function SetActiveSessionDirectory(arg1, arg2) {
+  return window['go']['main']['VideoEditor']['SetActiveSessionDirectory'](arg1, arg2);
+}
+
 export function StartMergeQueue(arg1, arg2) {
   return window['go']['main']['VideoEditor']['StartMergeQueue'](arg1, arg2);
 }

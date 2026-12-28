@@ -26,12 +26,33 @@ export interface MergeSettings {
   minDurationSec: number
   resolution: '1080x1920' | '1920x1080'
   mergeRemainder: boolean
+  concurrency: number
 }
 
 export interface BatchSlot {
   id: number
   srcDir: string
   outDir: string
+}
+
+export interface DownloadFolderRow {
+  id: number
+  videoDir: string
+  sessionDir: string
+}
+
+export interface DownloadedChannelNotice {
+  id: string
+  channelUrl: string
+  folderPath: string
+  channelName: string
+  successCount: number
+  sentToMerger?: boolean
+}
+
+export interface ExternalChannelImport {
+  key: number
+  pairs: Array<{ srcDir: string; outDir: string }>
 }
 
 export interface EditorLogEntry {

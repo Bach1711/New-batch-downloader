@@ -5754,7 +5754,7 @@ const (
 
 // appVersion is embedded directly into the binary at build time.
 // Update this value for each release, and keep wails.json in sync.
-const appVersion = "1.2.0"
+const appVersion = "1.3.0"
 
 type UpdateInfo struct {
 	HasUpdate  bool   `json:"hasUpdate"`

@@ -52,6 +52,7 @@ export namespace main {
 	    minDurationSec: number;
 	    resolution: string;
 	    mergeRemainder: boolean;
+	    concurrency: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new ShortsMergeSettings(source);
@@ -64,6 +65,7 @@ export namespace main {
 	        this.minDurationSec = source["minDurationSec"];
 	        this.resolution = source["resolution"];
 	        this.mergeRemainder = source["mergeRemainder"];
+	        this.concurrency = source["concurrency"];
 	    }
 	}
 	export class ShortsSystemInfo {

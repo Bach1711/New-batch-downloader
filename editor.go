@@ -37,6 +37,9 @@ type VideoEditor struct {
 	running       bool
 	stopRequested atomic.Bool
 
+	dirLocksMu sync.Mutex
+	dirLocks   map[string]*sync.Mutex
+
 	detectOnce      sync.Once
 	cachedFFmpeg    string
 	cachedFFprobe   string
@@ -51,6 +54,7 @@ type ShortsMergeSettings struct {
 	MinDurationSec float64 `json:"minDurationSec"`
 	Resolution     string  `json:"resolution"`
 	MergeRemainder bool    `json:"mergeRemainder"`
+	Concurrency    int     `json:"concurrency"`
 }
 
 // ShortsChannelInfo represents scanned channel metadata returned to the frontend.
@@ -132,7 +136,34 @@ var (
 
 // NewVideoEditor creates a new VideoEditor instance.
 func NewVideoEditor() *VideoEditor {
-	return &VideoEditor{}
+	return &VideoEditor{
+		dirLocks: make(map[string]*sync.Mutex),
+	}
+}
+
+// SetActiveSessionDirectory updates the active Session directory for per-channel downloads
+// without modifying app.go. When resetActive is true, the next InitSessionCSVWrapper call
+// creates a fresh session CSV inside dir instead of reusing a previous channel's session file.
+func (e *VideoEditor) SetActiveSessionDirectory(dir string, resetActive bool) error {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		userSelectedSessionDir = ""
+		return nil
+	}
+	clean := filepath.Clean(trimmed)
+	if err := os.MkdirAll(clean, 0755); err != nil {
+		return fmt.Errorf("không thể tạo thư mục Session %s: %w", clean, err)
+	}
+	userSelectedSessionDir = clean
+	if resetActive {
+		sessionFileMutex.Lock()
+		if globalSession != nil {
+			globalSession.isActive = false
+			globalSession.filePath = ""
+		}
+		sessionFileMutex.Unlock()
+	}
+	return nil
 }
 
 func (e *VideoEditor) startup(ctx context.Context) {
@@ -311,42 +342,110 @@ func (e *VideoEditor) runQueue(tasks []ShortsChannelTask, settings ShortsMergeSe
 		e.mu.Unlock()
 	}()
 
-	encName := encoderDisplayName(e.cachedEncoder)
-	e.emitLog("info", fmt.Sprintf(
-		"Bắt đầu ghép hàng loạt (%d kênh • tối thiểu %d clip & %.0fs gốc • Speed %.2fx • %s • Encoder: %s)",
-		len(tasks), settings.MinClips, settings.MinDurationSec, settings.Speed, settings.Resolution, encName,
-	))
-
-	totalCompletedChannels := 0
-	totalNewOutputs := 0
-	totalErrors := 0
-
-	for _, task := range tasks {
-		if e.stopRequested.Load() {
-			break
-		}
-		completed, newOutputs, chErrors := e.processChannel(task, settings)
-		totalNewOutputs += newOutputs
-		totalErrors += chErrors
-		if completed {
-			totalCompletedChannels++
-		}
+	workers := settings.Concurrency
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(tasks) {
+		workers = len(tasks)
 	}
 
+	encName := encoderDisplayName(e.cachedEncoder)
+	gpuTimeout := gpuTimeoutForConcurrency(workers)
+	e.emitLog("info", fmt.Sprintf(
+		"Bắt đầu ghép hàng loạt (%d kênh • %d luồng song song • tối thiểu %d clip & %.0fs gốc • Speed %.2fx • %s • GPU timeout %.0fs • Encoder: %s)",
+		len(tasks), workers, settings.MinClips, settings.MinDurationSec, settings.Speed, settings.Resolution, gpuTimeout.Seconds(), encName,
+	))
+
+	var totalCompletedChannels atomic.Int64
+	var totalNewOutputs atomic.Int64
+	var totalErrors atomic.Int64
+
+	jobs := make(chan ShortsChannelTask, len(tasks))
+	for _, t := range tasks {
+		jobs <- t
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for task := range jobs {
+				if e.stopRequested.Load() {
+					return
+				}
+				unlock := e.lockChannelDirs(task.SrcDir, task.OutDir)
+				completed, newOutputs, chErrors := e.processChannel(task, settings)
+				unlock()
+
+				totalNewOutputs.Add(int64(newOutputs))
+				totalErrors.Add(int64(chErrors))
+				if completed {
+					totalCompletedChannels.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
 	stopped := e.stopRequested.Load()
+	completedCount := int(totalCompletedChannels.Load())
+	newOutCount := int(totalNewOutputs.Load())
+	errCount := int(totalErrors.Load())
+
 	if stopped {
-		e.emitLog("info", fmt.Sprintf("Đã dừng an toàn sau khi xuất %d video mới. Lịch sử merge_history.json đã được lưu.", totalNewOutputs))
+		e.emitLog("info", fmt.Sprintf("Đã dừng an toàn sau khi xuất %d video mới. Lịch sử merge_history.json đã được lưu.", newOutCount))
 	} else {
-		e.emitLog("ok", fmt.Sprintf("Hoàn tất toàn bộ hàng đợi: %d/%d kênh xong, xuất mới %d video (%d lỗi).", totalCompletedChannels, len(tasks), totalNewOutputs, totalErrors))
+		e.emitLog("ok", fmt.Sprintf("Hoàn tất toàn bộ hàng đợi: %d/%d kênh xong, xuất mới %d video (%d lỗi).", completedCount, len(tasks), newOutCount, errCount))
 	}
 
 	e.emitEvent("editor:queue_done", map[string]interface{}{
 		"stopped":           stopped,
 		"totalChannels":     len(tasks),
-		"completedChannels": totalCompletedChannels,
-		"totalOutputs":      totalNewOutputs,
-		"errorCount":        totalErrors,
+		"completedChannels": completedCount,
+		"totalOutputs":      newOutCount,
+		"errorCount":        errCount,
 	})
+}
+
+func (e *VideoEditor) lockChannelDirs(srcDir, outDir string) func() {
+	keys := make([]string, 0, 2)
+	if s := strings.ToLower(filepath.Clean(strings.TrimSpace(srcDir))); s != "" && s != "." {
+		keys = append(keys, "dir:"+s)
+	}
+	if o := strings.ToLower(filepath.Clean(strings.TrimSpace(outDir))); o != "" && o != "." {
+		k := "dir:" + o
+		if len(keys) == 0 || keys[0] != k {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+
+	locks := make([]*sync.Mutex, 0, len(keys))
+	e.dirLocksMu.Lock()
+	if e.dirLocks == nil {
+		e.dirLocks = make(map[string]*sync.Mutex)
+	}
+	for _, k := range keys {
+		m, ok := e.dirLocks[k]
+		if !ok {
+			m = &sync.Mutex{}
+			e.dirLocks[k] = m
+		}
+		locks = append(locks, m)
+	}
+	e.dirLocksMu.Unlock()
+
+	for _, m := range locks {
+		m.Lock()
+	}
+	return func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].Unlock()
+		}
+	}
 }
 
 func (e *VideoEditor) processChannel(task ShortsChannelTask, settings ShortsMergeSettings) (bool, int, int) {
@@ -625,14 +724,19 @@ func (e *VideoEditor) mergeBatchWithFallback(
 	}
 
 	if primaryEnc != "libx264" {
-		err := e.runFFmpegMerge(batch, outPath, settings, primaryEnc, gpuEncodeTimeout)
+		gpuTimeout := gpuTimeoutForConcurrency(settings.Concurrency)
+		err := e.runFFmpegMerge(batch, outPath, settings, primaryEnc, gpuTimeout)
 		if err == nil {
 			return primaryEnc, nil
 		}
 		e.emitLog("warn", fmt.Sprintf("[%s] %s: GPU %s lỗi/timeout (%v) → tự động fallback CPU libx264...", chName, fileName, primaryEnc, err))
 	}
 
-	if err := e.runFFmpegMerge(batch, outPath, settings, "libx264", cpuEncodeTimeout); err != nil {
+	cpuTimeout := cpuEncodeTimeout
+	if settings.Concurrency > 1 {
+		cpuTimeout = time.Duration(settings.Concurrency) * 300 * time.Second
+	}
+	if err := e.runFFmpegMerge(batch, outPath, settings, "libx264", cpuTimeout); err != nil {
 		return "libx264", err
 	}
 	return "libx264", nil
@@ -1129,6 +1233,19 @@ func deriveChannelName(srcDir, outDir string) string {
 	return base
 }
 
+func gpuTimeoutForConcurrency(concurrency int) time.Duration {
+	switch {
+	case concurrency <= 1:
+		return gpuEncodeTimeout
+	case concurrency == 2:
+		return 240 * time.Second
+	case concurrency == 3:
+		return 300 * time.Second
+	default:
+		return 360 * time.Second
+	}
+}
+
 func normalizeSettings(s ShortsMergeSettings) ShortsMergeSettings {
 	if s.Speed < 0.5 || s.Speed > 2.0 || math.IsNaN(s.Speed) {
 		s.Speed = 1.1
@@ -1144,6 +1261,12 @@ func normalizeSettings(s ShortsMergeSettings) ShortsMergeSettings {
 	}
 	if s.Resolution != "1920x1080" {
 		s.Resolution = "1080x1920"
+	}
+	if s.Concurrency < 1 {
+		s.Concurrency = 1
+	}
+	if s.Concurrency > 4 {
+		s.Concurrency = 4
 	}
 	return s
 }
