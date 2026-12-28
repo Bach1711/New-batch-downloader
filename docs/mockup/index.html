@@ -1,0 +1,1174 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MASYS Video Downloader — Mockup Tab Ghép Shorts 1.1x</title>
+  <style>
+    :root {
+      --bg-gradient: radial-gradient(circle at top, #1b2740 0%, #111827 55%, #0f1623 100%);
+      --card-bg: rgba(30, 41, 59, 0.52);
+      --card-border: rgba(148, 163, 184, 0.14);
+      --input-bg: rgba(38, 50, 69, 0.78);
+      --input-border: rgba(148, 163, 184, 0.18);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --cyan: #0891b2;
+      --cyan-hover: #06b6d4;
+      --amber: #d97706;
+      --amber-hover: #f59e0b;
+      --emerald: #059669;
+      --emerald-hover: #10b981;
+      --blue: #2563eb;
+      --blue-hover: #3b82f6;
+      --red: #dc2626;
+      --slate-btn: rgba(71, 85, 105, 0.55);
+      --slate-btn-hover: rgba(71, 85, 105, 0.85);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      background: var(--bg-gradient);
+      color: var(--text-primary);
+      min-height: 100vh;
+      padding: 0 20px 36px;
+    }
+
+    /* Top Tab Switcher */
+    .shell-tabs-wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 16px 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+    }
+
+    .shell-tab {
+      border: 1px solid var(--card-border);
+      background: rgba(30, 41, 59, 0.45);
+      color: var(--text-secondary);
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 9px 20px;
+      border-radius: 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.16s ease;
+    }
+    .shell-tab:hover { color: var(--text-primary); background: rgba(51, 65, 85, 0.65); }
+    .shell-tab.active {
+      background: var(--blue);
+      border-color: rgba(96, 165, 250, 0.45);
+      color: #fff;
+      box-shadow: 0 4px 16px rgba(37, 99, 235, 0.35);
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #34d399;
+      display: none;
+      animation: pulse 1.3s infinite;
+    }
+    .live-dot.show { display: inline-block; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+
+    .container {
+      max-width: 1040px;
+      margin: 18px auto 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .header-title { text-align: center; margin-bottom: 2px; }
+    .header-title h1 { font-size: 22px; font-weight: 700; color: #f8fafc; }
+    .header-title p { font-size: 13px; color: var(--text-secondary); margin-top: 4px; }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      backdrop-filter: blur(8px);
+    }
+
+    /* Single Top Bar: 1 Folder Picker Button + Settings Gear */
+    .top-action-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: relative;
+    }
+
+    .top-action-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .btn-pick-main {
+      height: 44px;
+      padding: 0 20px;
+      border: none;
+      border-radius: 10px;
+      background: var(--cyan);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+      box-shadow: 0 4px 14px rgba(8, 145, 178, 0.3);
+    }
+    .btn-pick-main:hover:not(:disabled) { background: var(--cyan-hover); }
+    .btn-pick-main:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .top-hint {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .btn-gear {
+      height: 44px;
+      width: 44px;
+      border: 1px solid var(--input-border);
+      border-radius: 10px;
+      background: var(--input-bg);
+      color: var(--text-secondary);
+      font-size: 17px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.15s ease;
+      flex-shrink: 0;
+    }
+    .btn-gear:hover { color: var(--text-primary); border-color: rgba(148, 163, 184, 0.38); }
+
+    /* Quick Action Buttons Row */
+    .quick-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .pill-btn {
+      height: 38px;
+      padding: 0 16px;
+      border: none;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      transition: all 0.15s ease;
+      color: #fff;
+    }
+    .pill-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .pill-emerald { background: var(--emerald); }
+    .pill-emerald:hover:not(:disabled) { background: var(--emerald-hover); }
+    .pill-amber { background: var(--amber); }
+    .pill-amber:hover:not(:disabled) { background: var(--amber-hover); }
+    .pill-slate {
+      background: var(--slate-btn);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .pill-slate:hover:not(:disabled) { background: var(--slate-btn-hover); color: #fff; }
+
+    /* Settings Popover */
+    .settings-popover {
+      position: absolute;
+      top: 64px;
+      right: 18px;
+      width: 330px;
+      background: #1a2436;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+      z-index: 40;
+      display: none;
+    }
+    .settings-popover.open { display: block; }
+    .settings-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-size: 13.5px; font-weight: 600; }
+    .setting-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 12.5px; color: var(--text-secondary); }
+    .setting-row input[type="number"], .setting-row select {
+      width: 115px; background: #0f172a; border: 1px solid var(--input-border);
+      color: var(--text-primary); border-radius: 7px; padding: 5px 8px; font-size: 12.5px; text-align: right;
+    }
+    .setting-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); cursor: pointer; }
+    .settings-note { font-size: 11.5px; color: var(--text-muted); border-top: 1px solid var(--card-border); padding-top: 10px; margin-top: 6px; line-height: 1.45; }
+
+    /* Channel List Card */
+    .list-card { padding: 0; overflow: visible; }
+    .list-header { padding: 14px 18px; border-bottom: 1px solid var(--card-border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .list-header-left { display: flex; align-items: center; gap: 12px; }
+    .list-title { font-size: 15px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 8px; }
+
+    /* Real Dropdown Filter */
+    .dropdown-wrap { position: relative; }
+    .filter-pill {
+      background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-secondary);
+      font-size: 12.5px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 7px;
+    }
+    .filter-pill:hover { color: var(--text-primary); border-color: rgba(148, 163, 184, 0.35); }
+    .dropdown-menu {
+      position: absolute; top: 38px; left: 0; min-width: 205px;
+      background: #1a2436; border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 10px; padding: 5px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+      z-index: 35; display: none;
+    }
+    .dropdown-menu.open { display: block; }
+    .dropdown-item {
+      width: 100%; border: none; background: transparent; color: var(--text-secondary);
+      font-size: 12.5px; padding: 8px 10px; border-radius: 7px; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; text-align: left;
+    }
+    .dropdown-item:hover { background: rgba(59, 130, 246, 0.14); color: var(--text-primary); }
+    .dropdown-item.selected { color: #60a5fa; font-weight: 600; }
+
+    .list-body {
+      min-height: 290px;
+      max-height: 360px;
+      overflow-y: auto;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .list-body::-webkit-scrollbar { width: 6px; }
+    .list-body::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.2); border-radius: 99px; }
+
+    .empty-state {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      color: var(--text-muted); gap: 8px; padding: 48px 20px; text-align: center;
+    }
+    .empty-state .icon { font-size: 32px; opacity: 0.5; }
+    .empty-state strong { color: var(--text-secondary); font-size: 15px; }
+    .empty-state span { font-size: 12.5px; }
+
+    .channel-item {
+      background: rgba(15, 23, 42, 0.42); border: 1px solid var(--card-border);
+      border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+      transition: all 0.15s ease;
+    }
+    .channel-item:hover { border-color: rgba(148, 163, 184, 0.28); background: rgba(30, 41, 59, 0.55); }
+    .channel-item.running { border-color: rgba(59, 130, 246, 0.55); background: rgba(37, 99, 235, 0.08); }
+    .channel-item.done { opacity: 0.78; }
+    .channel-item.empty { opacity: 0.5; }
+
+    .item-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .item-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
+    .item-check { width: 17px; height: 17px; accent-color: var(--blue); cursor: pointer; flex-shrink: 0; }
+    .item-info { min-width: 0; flex: 1; }
+    .item-name { font-size: 14px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .item-sub { font-size: 12px; color: var(--text-secondary); margin-top: 3px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .item-out-tag { color: #fbbf24; font-size: 11.5px; }
+    .item-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+    .badge { font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px; }
+    .badge-queued { background: rgba(148, 163, 184, 0.14); color: var(--text-secondary); }
+    .badge-running { background: rgba(37, 99, 235, 0.22); color: #60a5fa; }
+    .badge-done { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+    .badge-empty { background: rgba(100, 116, 139, 0.15); color: var(--text-muted); }
+
+    .mini-btn {
+      border: 1px solid var(--card-border); background: rgba(30, 41, 59, 0.7);
+      color: var(--text-secondary); border-radius: 7px; padding: 5px 9px; font-size: 12px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .mini-btn:hover:not(:disabled) { color: var(--text-primary); border-color: rgba(148, 163, 184, 0.35); }
+    .mini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .mini-btn.src:hover:not(:disabled) { color: #38bdf8; border-color: rgba(56, 189, 248, 0.45); }
+    .mini-btn.del:hover:not(:disabled) { color: #f87171; border-color: rgba(239, 68, 68, 0.4); }
+
+    .speed-presets {
+      display: flex; gap: 5px; margin-top: 6px; justify-content: flex-end;
+    }
+    .speed-chip {
+      border: 1px solid var(--input-border); background: #0f172a; color: var(--text-secondary);
+      border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .speed-chip:hover { color: var(--text-primary); border-color: rgba(148, 163, 184, 0.4); }
+    .speed-chip.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+
+    .progress-row { display: flex; align-items: center; gap: 12px; }
+    .progress-track { flex: 1; height: 6px; background: rgba(15, 23, 42, 0.85); border-radius: 99px; overflow: hidden; }
+    .progress-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #2563eb, #38bdf8); transition: width 0.3s ease; }
+    .channel-item.done .progress-fill { background: linear-gradient(90deg, #059669, #34d399); }
+    .progress-label { font-size: 12px; color: var(--text-secondary); min-width: 145px; text-align: right; font-variant-numeric: tabular-nums; }
+
+    .list-footer {
+      padding: 12px 18px; border-top: 1px solid var(--card-border);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12.5px; color: var(--text-secondary);
+      background: rgba(15, 23, 42, 0.25); border-radius: 0 0 14px 14px;
+    }
+
+    .link-btn { background: none; border: none; color: var(--text-secondary); font-size: 12.5px; cursor: pointer; }
+    .link-btn:hover { color: var(--text-primary); text-decoration: underline; }
+
+    .log-drawer {
+      display: none; max-height: 140px; overflow-y: auto; background: #0b111e;
+      border-top: 1px solid var(--card-border); padding: 10px 18px;
+      font-family: Consolas, "Cascadia Code", monospace; font-size: 11.5px; line-height: 1.55;
+      color: #94a3b8; border-radius: 0 0 14px 14px;
+    }
+    .log-drawer.open { display: block; }
+    .log-ok { color: #34d399; }
+    .log-info { color: #60a5fa; }
+
+    /* Bottom Primary Bar */
+    .bottom-actions { display: flex; align-items: center; gap: 12px; }
+    .btn-run-main {
+      flex: 1; height: 48px; border: none; border-radius: 12px; background: var(--blue);
+      color: #fff; font-size: 14.5px; font-weight: 700; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+      transition: all 0.16s ease; box-shadow: 0 4px 18px rgba(37, 99, 235, 0.3);
+    }
+    .btn-run-main:hover:not(:disabled) { background: var(--blue-hover); }
+    .btn-run-main:disabled { background: rgba(51, 65, 85, 0.5); color: var(--text-muted); box-shadow: none; cursor: not-allowed; }
+
+    .btn-stop-side {
+      height: 48px; padding: 0 24px; border: 1px solid rgba(239, 68, 68, 0.35);
+      border-radius: 12px; background: rgba(220, 38, 38, 0.18); color: #fca5a5;
+      font-size: 14px; font-weight: 700; cursor: pointer; display: inline-flex;
+      align-items: center; gap: 7px; transition: all 0.15s ease; white-space: nowrap;
+    }
+    .btn-stop-side:hover:not(:disabled) { background: var(--red); color: #fff; border-color: var(--red); }
+    .btn-stop-side:disabled { opacity: 0.38; cursor: not-allowed; background: var(--slate-btn); color: var(--text-muted); border-color: var(--card-border); }
+
+    /* BATCH FOLDER PICKER POPUP */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.74); backdrop-filter: blur(4px);
+      display: none; align-items: center; justify-content: center; z-index: 60; padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+
+    .modal-box {
+      width: 100%; max-width: 760px; background: #162032;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 14px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72); overflow: hidden;
+      display: flex; flex-direction: column;
+    }
+
+    .modal-header {
+      padding: 15px 18px; border-bottom: 1px solid var(--card-border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .modal-header h3 { font-size: 15.5px; font-weight: 700; }
+
+    .modal-legend {
+      padding: 10px 18px; background: rgba(15, 23, 42, 0.55); border-bottom: 1px solid var(--card-border);
+      font-size: 12px; color: var(--text-secondary);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .legend-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 9px; border-radius: 6px; font-weight: 600; font-size: 11.5px;
+    }
+    .chip-cyan { background: rgba(8, 145, 178, 0.22); color: #38bdf8; }
+    .chip-amber { background: rgba(217, 119, 6, 0.22); color: #fbbf24; }
+
+    .modal-rows {
+      max-height: 350px; overflow-y: auto; padding: 14px 18px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .modal-rows::-webkit-scrollbar { width: 6px; }
+    .modal-rows::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.2); border-radius: 99px; }
+
+    .picker-slot {
+      background: rgba(15, 23, 42, 0.45); border: 1px solid var(--card-border);
+      border-radius: 11px; padding: 10px 12px;
+      display: flex; align-items: center; gap: 10px;
+    }
+    .picker-slot.has-src { border-color: rgba(56, 189, 248, 0.35); }
+    .picker-slot.has-both { border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.05); }
+
+    .slot-num {
+      width: 24px; height: 24px; border-radius: 7px;
+      background: rgba(148, 163, 184, 0.12); color: var(--text-secondary);
+      font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .slot-paths { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .slot-line {
+      font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .slot-tag {
+      font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 4px; flex-shrink: 0;
+    }
+    .tag-in { background: rgba(8, 145, 178, 0.22); color: #38bdf8; }
+    .tag-out { background: rgba(217, 119, 6, 0.22); color: #fbbf24; }
+    .tag-placeholder { color: var(--text-muted); font-size: 12.5px; }
+
+    .slot-btn {
+      height: 38px; padding: 0 13px; border: none; border-radius: 9px;
+      color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex-shrink: 0;
+      transition: all 0.15s;
+    }
+    .slot-btn-in { background: var(--cyan); }
+    .slot-btn-in:hover { background: var(--cyan-hover); }
+    .slot-btn-out { background: var(--amber); }
+    .slot-btn-out:hover { background: var(--amber-hover); }
+
+    .slot-reset {
+      height: 34px; width: 34px; border: 1px solid var(--card-border);
+      background: rgba(30, 41, 59, 0.65); color: var(--text-secondary);
+      border-radius: 8px; cursor: pointer; font-size: 13px; flex-shrink: 0;
+    }
+    .slot-reset:hover { color: #f87171; border-color: rgba(239, 68, 68, 0.4); }
+
+    .modal-footer {
+      padding: 13px 18px; border-top: 1px solid var(--card-border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: rgba(15, 23, 42, 0.35);
+    }
+
+    /* Old UI Preview */
+    .old-ui-preview {
+      display: none; text-align: center; padding: 70px 24px;
+      background: var(--card-bg); border: 1px solid var(--card-border);
+      border-radius: 14px; color: var(--text-secondary);
+    }
+    .old-ui-preview.show { display: block; }
+
+    .toast {
+      position: fixed; bottom: 22px; right: 22px; background: #1e293b;
+      border: 1px solid rgba(148, 163, 184, 0.28); color: var(--text-primary);
+      padding: 10px 15px; border-radius: 10px; font-size: 13px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5); opacity: 0; transform: translateY(8px);
+      pointer-events: none; transition: all 0.2s ease; z-index: 80;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+
+  <!-- TOP TAB BAR -->
+  <div class="shell-tabs-wrap">
+    <button class="shell-tab" id="tabDownload" onclick="switchTab('download')">
+      ⬇ Tải Video
+    </button>
+    <button class="shell-tab active" id="tabShortsMerge" onclick="switchTab('merge')">
+      🎬 Ghép Shorts 1.1x
+      <span class="live-dot" id="liveDot"></span>
+    </button>
+  </div>
+
+  <div class="container">
+    <!-- TAB 1 PLACEHOLDER -->
+    <div class="old-ui-preview" id="viewDownload">
+      <div style="font-size: 34px; margin-bottom: 10px;">⬇</div>
+      <h2 style="color: #f8fafc; font-size: 17px; margin-bottom: 8px;">Giao diện Tải Video cũ (Giữ nguyên 100%)</h2>
+      <p style="font-size: 13.5px; max-width: 520px; margin: 0 auto 18px; line-height: 1.6;">
+        Toàn bộ giao diện và chức năng tải video cũ được giữ nguyên vẹn.<br/>
+        Hai tab chạy song song độc lập, chuyển qua lại không mất tiến trình.
+      </p>
+      <button class="pill-btn pill-emerald" onclick="switchTab('merge')">← Quay lại tab Ghép Shorts 1.1x</button>
+    </div>
+
+    <!-- TAB 2: GHÉP SHORTS 1.1X -->
+    <div id="viewMerge" style="display: flex; flex-direction: column; gap: 14px;">
+
+      <div class="header-title">
+        <h1 id="mainTitle">Ghép Shorts (Speed 1.1x)</h1>
+        <p id="mainSubtitle">Chọn hàng loạt thư mục kênh &amp; thư mục xuất → bấm Chạy là tự động ghép một lèo đến khi xong</p>
+      </div>
+
+      <!-- CARD 1: SINGLE PICK FOLDER BUTTON + SETTINGS -->
+      <div class="card top-action-card">
+        <div class="top-action-left">
+          <button class="btn-pick-main" id="pickMainBtn" onclick="openBatchModal()">
+            📂 Chọn thư mục kênh
+          </button>
+          <span class="top-hint">Mở bảng chọn nhiều thư mục kênh (mỗi dòng chọn nguồn lấy video → chọn nơi xuất)</span>
+        </div>
+
+        <button class="btn-gear" onclick="toggleSettings()" title="Cài đặt thông số ghép">⚙</button>
+
+        <!-- Settings Popover -->
+        <div class="settings-popover" id="settingsPopover">
+          <div class="settings-header">
+            <span>Cài đặt Ghép Shorts 1.1x</span>
+            <button class="link-btn" onclick="toggleSettings()">Đóng ✕</button>
+          </div>
+          <div class="setting-row">
+            <label>Số clip tối thiểu / video</label>
+            <input type="number" value="5" min="2" max="20" />
+          </div>
+          <div class="setting-row">
+            <label>Thời lượng tối thiểu (giây)</label>
+            <input type="number" value="60" min="15" max="600" />
+          </div>
+          <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 4px;">
+            <div style="display: flex; align-items: center; justify-content: space-between;">
+              <label>Tốc độ (Speed — mặc định 1.1x)</label>
+              <input type="number" id="speedInput" value="1.1" step="0.05" min="0.5" max="2.0" oninput="onSpeedChange(this.value)" />
+            </div>
+            <div class="speed-presets" id="speedPresets">
+              <button class="speed-chip" data-s="1.0" onclick="setSpeed(1.0)">1.0x</button>
+              <button class="speed-chip active" data-s="1.1" onclick="setSpeed(1.1)">1.1x</button>
+              <button class="speed-chip" data-s="1.15" onclick="setSpeed(1.15)">1.15x</button>
+              <button class="speed-chip" data-s="1.2" onclick="setSpeed(1.2)">1.2x</button>
+              <button class="speed-chip" data-s="1.25" onclick="setSpeed(1.25)">1.25x</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <label>Khung hình đầu ra</label>
+            <select>
+              <option selected>1080×1920 (9:16)</option>
+              <option>1920×1080 (16:9)</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label>Ghép nốt clip dư (nếu ≥ 60s)</label>
+            <input type="checkbox" checked />
+          </div>
+          <div class="settings-note">
+            Tự phát hiện GPU (AMD/NVIDIA/Intel) &amp; tự chuyển CPU nếu treo quá 150s. Tự lưu <code>merge_history.json</code> chống trùng clip.
+          </div>
+        </div>
+      </div>
+
+      <!-- QUICK ACTION BUTTON ROW -->
+      <div class="quick-actions">
+        <button class="pill-btn pill-emerald" id="btnSelectAll" onclick="selectAll()">
+          ☑ Chọn tất cả
+        </button>
+        <button class="pill-btn pill-amber" id="btnUnselectAll" onclick="unselectAll()">
+          ☐ Bỏ chọn tất cả
+        </button>
+        <button class="pill-btn pill-slate" id="btnClearQueued" onclick="clearQueued()">
+          Xóa chờ (0)
+        </button>
+        <button class="pill-btn pill-slate" id="btnClearDone" onclick="clearDone()">
+          Xóa xong (0)
+        </button>
+        <button class="pill-btn pill-slate" id="btnClearAll" onclick="clearAll()">
+          Xóa tất cả
+        </button>
+      </div>
+
+      <!-- CHANNEL LIST CARD -->
+      <div class="card list-card">
+        <div class="list-header">
+          <div class="list-header-left">
+            <div class="list-title">
+              <span>🎬</span>
+              <span id="listTitleText">Danh sách Kênh (0)</span>
+            </div>
+
+            <!-- Real Dropdown Filter -->
+            <div class="dropdown-wrap">
+              <button class="filter-pill" onclick="toggleFilterMenu(event)">
+                <span style="color: #34d399;">●</span>
+                <span id="filterLabel">Trạng thái: Tất cả</span>
+                <span>▾</span>
+              </button>
+              <div class="dropdown-menu" id="filterMenu">
+                <button class="dropdown-item selected" data-val="all" onclick="setFilter('all', 'Trạng thái: Tất cả')">
+                  <span>Tất cả</span><span>✓</span>
+                </button>
+                <button class="dropdown-item" data-val="queued" onclick="setFilter('queued', 'Trạng thái: Chờ / Đang chạy')">
+                  <span>Chờ chạy / Đang chạy</span><span></span>
+                </button>
+                <button class="dropdown-item" data-val="done" onclick="setFilter('done', 'Trạng thái: Hoàn thành')">
+                  <span>Hoàn thành</span><span></span>
+                </button>
+                <button class="dropdown-item" data-val="empty" onclick="setFilter('empty', 'Trạng thái: Trống')">
+                  <span>Chưa có video (Trống)</span><span></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <span style="font-size: 12px; color: var(--text-secondary);" id="selectedSummary">Đang chọn: 0 kênh</span>
+        </div>
+
+        <div class="list-body" id="channelList"></div>
+
+        <div class="list-footer">
+          <span id="footerStats">0 kênh | 0 hoàn thành | 0 lỗi</span>
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <span id="liveStatusText" style="color: #94a3b8;">Sẵn sàng</span>
+            <button class="link-btn" id="logToggleBtn" onclick="toggleLog()">Xem log ▾</button>
+          </div>
+        </div>
+
+        <div class="log-drawer" id="logDrawer">
+          <div class="log-info">[Hệ thống] Sẵn sàng • FFmpeg + GPU AMD AMF (Fallback CPU libx264: Bật)</div>
+        </div>
+      </div>
+
+      <!-- BOTTOM RUN + STOP BAR -->
+      <div class="bottom-actions">
+        <button class="btn-run-main" id="runBtn" onclick="startRun()">
+          ▶ Bắt đầu ghép (0 kênh)
+        </button>
+        <button class="btn-stop-side" id="stopBtn" onclick="requestStop()" disabled>
+          ⏹ Dừng chạy
+        </button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- MULTI-ROW BATCH FOLDER PICKER POPUP -->
+  <div class="modal-backdrop" id="batchModal" onclick="closeModalOnBackdrop(event)">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>📂 Chọn hàng loạt thư mục kênh</h3>
+        <button class="link-btn" onclick="closeBatchModal()">Đóng ✕</button>
+      </div>
+
+      <div class="modal-legend">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span class="legend-chip chip-cyan">📂 Lần 1: Chọn thư mục lấy Video</span>
+          <span>→</span>
+          <span class="legend-chip chip-amber">📂 Lần 2: Chọn thư mục xuất</span>
+        </div>
+        <button class="link-btn" onclick="addModalRow()">+ Thêm dòng</button>
+      </div>
+
+      <div class="modal-rows" id="modalRows"></div>
+
+      <div class="modal-footer">
+        <span style="font-size: 12.5px; color: var(--text-secondary);" id="modalReadyCount">Đã điền 0 kênh</span>
+        <div style="display: flex; gap: 8px;">
+          <button class="pill-btn pill-slate" onclick="closeBatchModal()">Hủy</button>
+          <button class="pill-btn pill-emerald" id="confirmAddBtn" onclick="confirmAddToTable()">
+            ✓ Thêm vào bảng &amp; Quét video
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+  // Sample real channels from D:\Media\Youtube\Video\Kênh thể thao Nhật for interactive simulation
+  const sampleDiskChannels = [
+    { name: '5.サッカーの時間です', src: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\5.サッカーの時間です\\Video gốc', out: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\5.サッカーの時間です\\Video ghép', totalClips: 719, estOutputs: 144 },
+    { name: '7.世界の侍ジャパン', src: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\7.世界の侍ジャパン\\Video gốc', out: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\7.世界の侍ジャパン\\Video ghép', totalClips: 123, estOutputs: 25 },
+    { name: '8.プロスピ巨人軍', src: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\8.プロスピ巨人軍\\Video gốc', out: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\8.プロスピ巨人軍\\Video ghép', totalClips: 122, estOutputs: 25 },
+    { name: '9.ほぼ谷ショーヘー', src: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\9.ほぼ谷ショーヘー\\Video gốc', out: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\9.ほぼ谷ショーヘー\\Video ghép', totalClips: 639, estOutputs: 128 },
+    { name: '10.ABCプロ野球アカデミーちゃんねる', src: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\10.ABCプロ野球アカデミーちゃんねる\\Video gốc', out: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\10.ABCプロ野球アカデミーちゃんねる\\Video ghép', totalClips: 185, estOutputs: 37 },
+    { name: '6.MLB from Japan otani shohei 大谷翔平', src: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\6.MLB from Japan otani shohei 大谷翔平\\Video gốc', out: 'D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\6.MLB from Japan otani shohei 大谷翔平\\Video ghép', totalClips: 0, estOutputs: 0 }
+  ];
+
+  // Pre-filled table with 2 channels so user sees table immediately (and can add more via popup)
+  let channels = [
+    {
+      id: 1,
+      name: '5.サッカーの時間です',
+      srcPath: sampleDiskChannels[0].src,
+      outPath: sampleDiskChannels[0].out,
+      totalClips: 719,
+      usedClips: 0,
+      doneOutputs: 0,
+      estOutputs: 144,
+      selected: true,
+      status: 'queued'
+    },
+    {
+      id: 2,
+      name: '7.世界の侍ジャパン',
+      srcPath: sampleDiskChannels[1].src,
+      outPath: sampleDiskChannels[1].out,
+      totalClips: 123,
+      usedClips: 0,
+      doneOutputs: 0,
+      estOutputs: 25,
+      selected: true,
+      status: 'queued'
+    }
+  ];
+
+  let modalSlots = [];
+  let simPickCursor = 2; // start simulating from channel 8, 9, 10...
+  let filterMode = 'all';
+  let isRunning = false;
+  let stopRequested = false;
+  let nextId = 10;
+  let currentSpeed = 1.1;
+
+  function setSpeed(val) {
+    currentSpeed = Number(val) || 1.1;
+    document.getElementById('speedInput').value = currentSpeed;
+    updateSpeedUI();
+    showToast(`Đã đặt tốc độ ghép: ${currentSpeed}x`);
+  }
+
+  function onSpeedChange(val) {
+    const num = parseFloat(val);
+    if (!isNaN(num) && num >= 0.5 && num <= 2.0) {
+      currentSpeed = num;
+      updateSpeedUI();
+    }
+  }
+
+  function updateSpeedUI() {
+    document.getElementById('mainTitle').textContent = `Ghép Shorts (Speed ${currentSpeed}x)`;
+    document.querySelectorAll('#speedPresets .speed-chip').forEach(btn => {
+      btn.classList.toggle('active', parseFloat(btn.dataset.s) === currentSpeed);
+    });
+  }
+
+  function changeChannelSource(id) {
+    if (isRunning) return;
+    const ch = channels.find(c => c.id === id);
+    if (!ch) return;
+    const nextSample = sampleDiskChannels[simPickCursor % sampleDiskChannels.length];
+    simPickCursor++;
+    ch.name = nextSample.name;
+    ch.srcPath = nextSample.src;
+    ch.outPath = nextSample.out;
+    ch.totalClips = nextSample.totalClips;
+    ch.usedClips = 0;
+    ch.doneOutputs = 0;
+    ch.estOutputs = nextSample.estOutputs;
+    ch.status = nextSample.totalClips > 0 ? 'queued' : 'empty';
+    ch.selected = nextSample.totalClips > 0;
+    showToast(`Đã đổi nguồn kênh thành "${ch.name}" (${ch.totalClips} clip)`);
+    render();
+  }
+
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._t);
+    t._t = setTimeout(() => t.classList.remove('show'), 2500);
+  }
+
+  function appendLog(msg, cls = '') {
+    const d = document.getElementById('logDrawer');
+    const row = document.createElement('div');
+    if (cls) row.className = cls;
+    row.textContent = `[${new Date().toTimeString().slice(0, 8)}] ${msg}`;
+    d.appendChild(row);
+    d.scrollTop = d.scrollHeight;
+  }
+
+  function switchTab(tab) {
+    document.getElementById('tabDownload').classList.toggle('active', tab === 'download');
+    document.getElementById('tabShortsMerge').classList.toggle('active', tab === 'merge');
+    document.getElementById('viewDownload').classList.toggle('show', tab === 'download');
+    document.getElementById('viewMerge').style.display = tab === 'merge' ? 'flex' : 'none';
+  }
+
+  function toggleSettings() {
+    document.getElementById('settingsPopover').classList.toggle('open');
+  }
+
+  function toggleLog() {
+    const d = document.getElementById('logDrawer');
+    const open = d.classList.toggle('open');
+    document.getElementById('logToggleBtn').textContent = open ? 'Thu gọn log ▴' : 'Xem log ▾';
+  }
+
+  function toggleFilterMenu(e) {
+    e.stopPropagation();
+    document.getElementById('filterMenu').classList.toggle('open');
+  }
+
+  function setFilter(val, label) {
+    filterMode = val;
+    document.getElementById('filterLabel').textContent = label;
+    document.querySelectorAll('#filterMenu .dropdown-item').forEach(btn => {
+      const isSel = btn.dataset.val === val;
+      btn.classList.toggle('selected', isSel);
+      btn.lastElementChild.textContent = isSel ? '✓' : '';
+    });
+    document.getElementById('filterMenu').classList.remove('open');
+    render();
+  }
+
+  document.addEventListener('click', () => {
+    document.getElementById('filterMenu').classList.remove('open');
+  });
+
+  // ===== MULTI-ROW BATCH FOLDER PICKER POPUP =====
+  function openBatchModal() {
+    if (isRunning) return;
+    modalSlots = [
+      { id: 1, name: '', srcPath: '', outPath: '', totalClips: 0, estOutputs: 0, outPicked: false },
+      { id: 2, name: '', srcPath: '', outPath: '', totalClips: 0, estOutputs: 0, outPicked: false },
+      { id: 3, name: '', srcPath: '', outPath: '', totalClips: 0, estOutputs: 0, outPicked: false },
+      { id: 4, name: '', srcPath: '', outPath: '', totalClips: 0, estOutputs: 0, outPicked: false }
+    ];
+    renderBatchModal();
+    document.getElementById('batchModal').classList.add('open');
+  }
+
+  function closeBatchModal() {
+    document.getElementById('batchModal').classList.remove('open');
+  }
+
+  function closeModalOnBackdrop(e) {
+    if (e.target.id === 'batchModal') closeBatchModal();
+  }
+
+  function addModalRow() {
+    modalSlots.push({
+      id: modalSlots.length + 1,
+      name: '', srcPath: '', outPath: '', totalClips: 0, estOutputs: 0, outPicked: false
+    });
+    renderBatchModal();
+  }
+
+  function clickSlotFolderBtn(index) {
+    const slot = modalSlots[index];
+    if (!slot.srcPath) {
+      // Step A: Pick Source Video Folder
+      const sample = sampleDiskChannels[simPickCursor % sampleDiskChannels.length];
+      simPickCursor++;
+      slot.name = sample.name;
+      slot.srcPath = sample.src;
+      slot.outPath = ''; // Now button switches to Pick Output Folder!
+      slot.totalClips = sample.totalClips;
+      slot.estOutputs = sample.estOutputs;
+      slot.outPicked = false;
+      showToast(`Dòng ${index + 1}: Đã chọn nguồn "${sample.name}" → bấm tiếp 📂 để chọn thư mục xuất!`);
+    } else {
+      // Step B: Same folder button now picks Output Folder!
+      const match = sampleDiskChannels.find(s => s.name === slot.name);
+      slot.outPath = match ? match.out : `D:\\Media\\Youtube\\Video\\Kênh thể thao Nhật\\${slot.name}\\Video ghép`;
+      slot.outPicked = true;
+      showToast(`Dòng ${index + 1}: Đã chọn thư mục xuất "Video ghép"!`);
+    }
+    renderBatchModal();
+  }
+
+  function resetSlot(index) {
+    modalSlots[index] = { id: index + 1, name: '', srcPath: '', outPath: '', totalClips: 0, estOutputs: 0, outPicked: false };
+    renderBatchModal();
+  }
+
+  function renderBatchModal() {
+    const wrap = document.getElementById('modalRows');
+    wrap.innerHTML = '';
+
+    let readyCount = 0;
+
+    modalSlots.forEach((slot, idx) => {
+      if (slot.srcPath && slot.outPath) readyCount++;
+
+      const row = document.createElement('div');
+      row.className = 'picker-slot' + (slot.outPicked ? ' has-both' : slot.srcPath ? ' has-src' : '');
+
+      let pathsHtml = '';
+      if (!slot.srcPath) {
+        pathsHtml = `<div class="tag-placeholder">Chưa chọn thư mục — bấm nút 📂 bên phải để chọn thư mục lấy video</div>`;
+      } else {
+        pathsHtml = `
+          <div class="slot-line" title="${slot.srcPath}">
+            <span class="slot-tag tag-in">LẤY VIDEO</span>
+            <span>${slot.srcPath}</span>
+          </div>
+          <div class="slot-line" title="${slot.outPath || 'Chưa chọn thư mục xuất'}">
+            <span class="slot-tag tag-out">XUẤT RA</span>
+            <span style="color: ${slot.outPath ? '#fde68a' : '#64748b'};">
+              ${slot.outPath || 'Bấm tiếp nút 📂 màu cam bên phải để chọn thư mục xuất...'}
+            </span>
+          </div>
+        `;
+      }
+
+      const btnClass = slot.srcPath ? 'slot-btn slot-btn-out' : 'slot-btn slot-btn-in';
+      const btnText = !slot.srcPath
+        ? '📂 Chọn nguồn'
+        : !slot.outPath
+        ? '📂 Chọn nơi xuất'
+        : '📂 Đổi nơi xuất';
+
+      row.innerHTML = `
+        <div class="slot-num">${idx + 1}</div>
+        <div class="slot-paths">${pathsHtml}</div>
+        <button class="${btnClass}" onclick="clickSlotFolderBtn(${idx})">${btnText}</button>
+        ${slot.srcPath ? `<button class="slot-reset" onclick="resetSlot(${idx})" title="Xóa dòng này">✕</button>` : ''}
+      `;
+      wrap.appendChild(row);
+    });
+
+    const partialCount = modalSlots.filter(s => s.srcPath && !s.outPath).length;
+    document.getElementById('modalReadyCount').textContent =
+      partialCount > 0
+        ? `Sẵn sàng: ${readyCount} kênh (còn ${partialCount} dòng chưa chọn thư mục xuất)`
+        : `Sẵn sàng thêm: ${readyCount} kênh`;
+    document.getElementById('confirmAddBtn').disabled = readyCount === 0;
+  }
+
+  function confirmAddToTable() {
+    let added = 0;
+    modalSlots.forEach(slot => {
+      if (slot.srcPath && slot.outPath) {
+        const exists = channels.some(c => c.srcPath === slot.srcPath);
+        if (!exists) {
+          channels.push({
+            id: nextId++,
+            name: slot.name,
+            srcPath: slot.srcPath,
+            outPath: slot.outPath,
+            totalClips: slot.totalClips,
+            usedClips: 0,
+            doneOutputs: 0,
+            estOutputs: slot.estOutputs,
+            selected: slot.totalClips > 0,
+            status: slot.totalClips > 0 ? 'queued' : 'empty'
+          });
+          added++;
+        }
+      }
+    });
+    closeBatchModal();
+    showToast(added > 0 ? `Đã quét & thêm ${added} kênh vào bảng!` : 'Các kênh đã chọn đã tồn tại trong bảng.');
+    render();
+  }
+
+  // ===== BULK ACTIONS =====
+  function selectAll() {
+    if (isRunning) return;
+    channels.forEach(c => { if (c.status !== 'empty' && c.status !== 'done') c.selected = true; });
+    render();
+  }
+
+  function unselectAll() {
+    if (isRunning) return;
+    channels.forEach(c => { c.selected = false; });
+    render();
+  }
+
+  function clearQueued() {
+    if (isRunning) return;
+    channels = channels.filter(c => c.status !== 'queued');
+    render();
+  }
+
+  function clearDone() {
+    if (isRunning) return;
+    channels = channels.filter(c => c.status !== 'done');
+    render();
+  }
+
+  function clearAll() {
+    if (isRunning) return;
+    channels = [];
+    render();
+  }
+
+  function toggleSelect(id) {
+    const ch = channels.find(c => c.id === id);
+    if (ch) ch.selected = !ch.selected;
+    render();
+  }
+
+  function removeChannel(id) {
+    channels = channels.filter(c => c.id !== id);
+    render();
+  }
+
+  function openFolder(path) {
+    showToast(`Mở thư mục xuất: ${path}`);
+  }
+
+  function render() {
+    const container = document.getElementById('channelList');
+    container.innerHTML = '';
+
+    const visible = channels.filter(c => {
+      if (filterMode === 'queued') return c.status === 'queued' || c.status === 'running';
+      if (filterMode === 'done') return c.status === 'done';
+      if (filterMode === 'empty') return c.status === 'empty';
+      return true;
+    });
+
+    const queuedCount = channels.filter(c => c.status === 'queued').length;
+    const doneCount = channels.filter(c => c.status === 'done').length;
+    const selectedPending = channels.filter(c => c.selected && c.status !== 'done' && c.status !== 'empty');
+    const anyChecked = channels.some(c => c.selected);
+    const totalEst = selectedPending.reduce((s, c) => s + Math.max(0, c.estOutputs - c.doneOutputs), 0);
+
+    document.getElementById('listTitleText').textContent = `Danh sách Kênh (${channels.length})`;
+    document.getElementById('selectedSummary').textContent = `Đang chọn: ${selectedPending.length} kênh (~${totalEst} video ghép)`;
+    document.getElementById('footerStats').textContent = `${channels.length} kênh | ${doneCount} hoàn thành | 0 lỗi`;
+
+    document.getElementById('btnSelectAll').disabled = isRunning || queuedCount === 0;
+    document.getElementById('btnUnselectAll').disabled = isRunning || !anyChecked;
+    document.getElementById('btnClearQueued').textContent = `Xóa chờ (${queuedCount})`;
+    document.getElementById('btnClearQueued').disabled = isRunning || queuedCount === 0;
+    document.getElementById('btnClearDone').textContent = `Xóa xong (${doneCount})`;
+    document.getElementById('btnClearDone').disabled = isRunning || doneCount === 0;
+    document.getElementById('btnClearAll').disabled = isRunning || channels.length === 0;
+    document.getElementById('pickMainBtn').disabled = isRunning;
+
+    if (visible.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="icon">🎞</div>
+          <strong>Chưa có kênh nào</strong>
+          <span>Bấm nút "📂 Chọn thư mục kênh" phía trên để thêm hàng loạt kênh vào bảng</span>
+        </div>`;
+    } else {
+      visible.forEach(ch => {
+        const rem = Math.max(0, ch.totalClips - ch.usedClips);
+        const pct = ch.estOutputs > 0 ? Math.min(100, Math.round((ch.doneOutputs / ch.estOutputs) * 100)) : 0;
+        const etaMin = Math.max(1, Math.round(((ch.estOutputs - ch.doneOutputs) * 14) / 60));
+
+        let badge = `<span class="badge badge-queued">Chờ chạy</span>`;
+        if (ch.status === 'running') badge = `<span class="badge badge-running">● Đang ghép</span>`;
+        else if (ch.status === 'done') badge = `<span class="badge badge-done">✓ Hoàn thành</span>`;
+        else if (ch.status === 'empty') badge = `<span class="badge badge-empty">Trống</span>`;
+
+        const progressLabel =
+          ch.status === 'running'
+            ? `${ch.doneOutputs}/${ch.estOutputs} video • ~${etaMin} phút`
+            : ch.status === 'done'
+            ? `${ch.doneOutputs}/${ch.estOutputs} video (100%)`
+            : `Dự kiến ~${ch.estOutputs} video`;
+
+        const el = document.createElement('div');
+        el.className = `channel-item ${ch.status}`;
+        el.innerHTML = `
+          <div class="item-top">
+            <div class="item-left">
+              <input type="checkbox" class="item-check"
+                ${ch.selected ? 'checked' : ''}
+                ${ch.status === 'empty' || isRunning ? 'disabled' : ''}
+                onchange="toggleSelect(${ch.id})" />
+              <div class="item-info">
+                <div class="item-name">${ch.name}</div>
+                <div class="item-sub">
+                  <span>${ch.totalClips} clip gốc (còn ${rem})</span>
+                  <span>•</span>
+                  <span class="item-out-tag" title="${ch.outPath}">→ ${ch.outPath}</span>
+                </div>
+              </div>
+            </div>
+            <div class="item-right">
+              ${badge}
+              <button class="mini-btn src" onclick="changeChannelSource(${ch.id})" ${isRunning ? 'disabled' : ''} title="Đổi thư mục nguồn (đổi kênh)">🔄 Đổi nguồn</button>
+              <button class="mini-btn" onclick="openFolder('${ch.outPath.replace(/\\/g, '\\\\')}')" title="Mở thư mục xuất">📂</button>
+              <button class="mini-btn del" onclick="removeChannel(${ch.id})" ${isRunning ? 'disabled' : ''} title="Gỡ khỏi danh sách">✕</button>
+            </div>
+          </div>
+          ${ch.status !== 'empty' ? `
+          <div class="progress-row">
+            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+            <div class="progress-label">${progressLabel}</div>
+          </div>` : ''}
+        `;
+        container.appendChild(el);
+      });
+    }
+
+    const runBtn = document.getElementById('runBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    document.getElementById('liveDot').classList.toggle('show', isRunning);
+
+    if (isRunning) {
+      runBtn.textContent = stopRequested ? '⏳ Đang hoàn tất video hiện tại để dừng...' : `⚙ Đang chạy một lèo... (${selectedPending.length} kênh còn lại)`;
+      runBtn.disabled = true;
+      stopBtn.disabled = stopRequested;
+      stopBtn.textContent = stopRequested ? '⏳ Đang dừng...' : '⏹ Dừng chạy';
+    } else {
+      runBtn.textContent = selectedPending.length > 0
+        ? `▶ Bắt đầu ghép (${selectedPending.length} kênh • ~${totalEst} video)`
+        : '▶ Bắt đầu ghép (0 kênh)';
+      runBtn.disabled = selectedPending.length === 0;
+      stopBtn.disabled = true;
+      stopBtn.textContent = '⏹ Dừng chạy';
+    }
+  }
+
+  function startRun() {
+    if (isRunning) return;
+    isRunning = true;
+    stopRequested = false;
+    appendLog(`Bắt đầu ghép hàng loạt một lèo (5 clip, ≥ 60s, speed ${currentSpeed}x, 1080×1920 @ 30fps)...`, 'log-info');
+    step();
+  }
+
+  function requestStop() {
+    if (!isRunning || stopRequested) return;
+    stopRequested = true;
+    appendLog('Đã nhận lệnh dừng — sẽ dừng an toàn ngay sau video hiện tại.', 'log-info');
+    render();
+  }
+
+  function step() {
+    if (stopRequested) {
+      channels.forEach(c => { if (c.status === 'running') c.status = 'queued'; });
+      isRunning = false;
+      stopRequested = false;
+      document.getElementById('liveStatusText').textContent = 'Đã dừng an toàn';
+      showToast('Đã dừng an toàn & lưu lịch sử!');
+      render();
+      return;
+    }
+
+    const cur = channels.find(c => c.status === 'running') || channels.find(c => c.selected && c.status === 'queued');
+    if (!cur) {
+      isRunning = false;
+      document.getElementById('liveStatusText').textContent = '✓ Hoàn thành tất cả';
+      appendLog('Hoàn tất toàn bộ các kênh đã chọn!', 'log-ok');
+      showToast('Hoàn tất một lèo toàn bộ hàng đợi!');
+      render();
+      return;
+    }
+
+    cur.status = 'running';
+    const num = String(cur.doneOutputs + 1).padStart(3, '0');
+    document.getElementById('liveStatusText').textContent = `Đang xuất: ${cur.name} — video_ghep_${num}.mp4 (~13.5s/video)`;
+    render();
+
+    setTimeout(() => {
+      cur.doneOutputs += 1;
+      cur.usedClips = Math.min(cur.totalClips, cur.usedClips + 5);
+      appendLog(`[${cur.name}] Xong video_ghep_${num}.mp4 (5 clip, ${currentSpeed}x) → ${cur.outPath}`, 'log-ok');
+      if (cur.doneOutputs >= cur.estOutputs) {
+        cur.status = 'done';
+        cur.selected = false;
+        cur.usedClips = cur.totalClips;
+        appendLog(`=== Xong kênh ${cur.name} (${cur.doneOutputs} video) ===`, 'log-ok');
+      }
+      step();
+    }, 260);
+  }
+
+  render();
+</script>
+</body>
+</html>
