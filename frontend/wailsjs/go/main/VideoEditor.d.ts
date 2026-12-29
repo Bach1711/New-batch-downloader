@@ -10,6 +10,8 @@ export function OpenFolderInExplorer(arg1:string):Promise<void>;
 
 export function ScanChannelFolder(arg1:string,arg2:string,arg3:number):Promise<main.ShortsChannelInfo>;
 
+export function SelectAndReadLinkFile():Promise<string>;
+
 export function SelectFolder(arg1:string):Promise<string>;
 
 export function SetActiveSessionDirectory(arg1:string,arg2:boolean):Promise<void>;

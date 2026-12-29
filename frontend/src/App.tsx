@@ -545,16 +545,19 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
   }
 
   const handleAddUrls = async (text: string) => {
-    const lines = text.split('\n').filter(line => {
-      const trimmed = line.trim()
-      return trimmed && (trimmed.startsWith('http://') || trimmed.startsWith('https://'))
-    })
+    const rawUrls: string[] = []
+    for (const rawLine of text.split(/\r?\n/)) {
+      // Hỗ trợ cả file failed_downloads_*.txt (dạng: https://... | thông báo lỗi)
+      const beforePipe = rawLine.split('|')[0].trim()
+      if (!beforePipe) continue
+      const match = beforePipe.match(/https?:\/\/[^\s"',<>]+/)
+      if (match && match[0]) {
+        const cleaned = match[0].replace(/[\s\u0000-\u001F\u007F-\u009F]+$/, '')
+        if (cleaned) rawUrls.push(cleaned)
+      }
+    }
 
-    const validatedUrls = lines.map(line => {
-      let url = line.trim()
-      url = url.replace(/[\s\u0000-\u001F\u007F-\u009F]+$/, '')
-      return url
-    })
+    const validatedUrls = Array.from(new Set(rawUrls))
 
     const isTikTokUrl = (u: string) => {
       try {
@@ -568,7 +571,10 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
       ...validatedUrls.filter(l => !isTikTokUrl(l.trim()))
     ]
 
-    if (prioritized.length === 0) return
+    if (prioritized.length === 0) {
+      toast.warning('Không tìm thấy link hợp lệ nào trong file')
+      return
+    }
 
     // Clear scannedVideos when adding URLs manually to avoid confusion
     setScannedVideos([])
@@ -590,25 +596,48 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
     setDownloads(prev => [...prev, ...newItems])
     toast.success(`Đã thêm ${prioritized.length} link`)
 
-    // Fetch metadata for each URL in background (parallel)
-    prioritized.forEach((url, idx) => {
-      WailsApp.FetchVideoMetadata(url).then(result => {
-        if (result && result.success && result.title) {
-          setDownloads(prev =>
-            prev.map(item =>
-              item.id === startId + idx
-                ? { ...item, title: String(result.title ?? ''), viewCount: Number(result.viewCount ?? 0) }
-                : item
-            )
-          )
+    // Chỉ lấy tiêu đề ngầm cho batch nhỏ (<= 15 link) với tối đa 2 luồng
+    // Tránh mở hàng chục/trăm tiến trình yt-dlp.exe cùng lúc khi import file failed links lớn
+    if (prioritized.length <= 15) {
+      let cursor = 0
+      const runWorker = async () => {
+        while (cursor < prioritized.length) {
+          const currentIdx = cursor++
+          const url = prioritized[currentIdx]
+          try {
+            const result = await WailsApp.FetchVideoMetadata(url)
+            if (result && result.success && result.title) {
+              setDownloads(prev =>
+                prev.map(item =>
+                  item.id === startId + currentIdx
+                    ? { ...item, title: String(result.title ?? ''), viewCount: Number(result.viewCount ?? 0) }
+                    : item
+                )
+              )
+            }
+          } catch {
+            // Silently ignore metadata fetch errors
+          }
         }
-      }).catch(() => {
-        // Silently ignore metadata fetch errors
-      })
-    })
+      }
+      const workers = Math.min(2, prioritized.length)
+      for (let w = 0; w < workers; w++) {
+        void runWorker()
+      }
+    }
   }
 
-  const handleImportLink = () => txtInputRef.current?.click()
+  // Dùng hộp thoại Windows gốc của Go thay vì <input type="file"> của WebView2 để tránh lỗi tắt app
+  const handleImportLink = async () => {
+    try {
+      const content = await VideoEditorAPI.SelectAndReadLinkFile()
+      if (!content) return
+      await handleAddUrls(content)
+    } catch (e) {
+      console.error('[IMPORT LINK] Lỗi:', e)
+      toast.error('Lỗi đọc file link: ' + String(e))
+    }
+  }
 
   const handleLinkFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]

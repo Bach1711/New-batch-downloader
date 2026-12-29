@@ -18,6 +18,10 @@ export function ScanChannelFolder(arg1, arg2, arg3) {
   return window['go']['main']['VideoEditor']['ScanChannelFolder'](arg1, arg2, arg3);
 }
 
+export function SelectAndReadLinkFile() {
+  return window['go']['main']['VideoEditor']['SelectAndReadLinkFile']();
+}
+
 export function SelectFolder(arg1) {
   return window['go']['main']['VideoEditor']['SelectFolder'](arg1);
 }

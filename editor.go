@@ -188,6 +188,34 @@ func (e *VideoEditor) SelectFolder(title string) (string, error) {
 	return dir, nil
 }
 
+// SelectAndReadLinkFile opens a native Windows file dialog (avoiding WebView2's HTML <input type="file">)
+// and returns the text contents of the selected link / failed-downloads file.
+func (e *VideoEditor) SelectAndReadLinkFile() (string, error) {
+	if e.ctx == nil {
+		return "", errors.New("application context not initialized")
+	}
+	filePath, err := wailsruntime.OpenFileDialog(e.ctx, wailsruntime.OpenDialogOptions{
+		Title: "Chọn file danh sách link (.txt, failed_downloads...)",
+		Filters: []wailsruntime.FileFilter{
+			{DisplayName: "Link Files (*.txt, *.url, *.m3u, *.m3u8)", Pattern: "*.txt;*.url;*.m3u;*.m3u8"},
+			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(filePath) == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return "", fmt.Errorf("không thể đọc file %s: %w", filePath, err)
+	}
+	// Strip UTF-8 BOM if present
+	content := strings.TrimPrefix(string(data), "\xef\xbb\xbf")
+	return content, nil
+}
+
 // OpenFolderInExplorer opens the specified folder in Windows Explorer.
 func (e *VideoEditor) OpenFolderInExplorer(path string) error {
 	clean := filepath.Clean(strings.TrimSpace(path))
