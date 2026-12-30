@@ -132,7 +132,61 @@ var (
 	reFFmpegAudio    = regexp.MustCompile(`Stream\s+#\d+:\d+.*:\s*Audio:`)
 	reFFmpegVideo    = regexp.MustCompile(`Stream\s+#\d+:\d+.*:\s*Video:`)
 	reOutputIndex    = regexp.MustCompile(`^video_ghep_(\d+)\.mp4$`)
+
+	cookiesFileMu   sync.RWMutex
+	userCookiesFile string
 )
+
+func getActiveCookiesFile() string {
+	cookiesFileMu.RLock()
+	p := userCookiesFile
+	cookiesFileMu.RUnlock()
+	if p == "" {
+		return ""
+	}
+	if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+		return p
+	}
+	return ""
+}
+
+// SelectCookiesFile opens a native Windows file dialog to pick an optional cookies.txt file
+// for yt-dlp authentication (helps prevent YouTube anti-bot sign-in errors during heavy batch runs).
+func (e *VideoEditor) SelectCookiesFile() (string, error) {
+	if e.ctx == nil {
+		return "", errors.New("application context not initialized")
+	}
+	filePath, err := wailsruntime.OpenFileDialog(e.ctx, wailsruntime.OpenDialogOptions{
+		Title: "Chọn file cookies.txt cho yt-dlp (tùy chọn)",
+		Filters: []wailsruntime.FileFilter{
+			{DisplayName: "Cookies Text Files (*.txt)", Pattern: "*.txt"},
+			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(filePath) == "" {
+		return "", nil
+	}
+	clean := filepath.Clean(filePath)
+	cookiesFileMu.Lock()
+	userCookiesFile = clean
+	cookiesFileMu.Unlock()
+	return clean, nil
+}
+
+// ClearCookiesFile clears the currently selected cookies.txt path.
+func (e *VideoEditor) ClearCookiesFile() {
+	cookiesFileMu.Lock()
+	userCookiesFile = ""
+	cookiesFileMu.Unlock()
+}
+
+// GetCookiesFile returns the currently configured cookies.txt path, if any.
+func (e *VideoEditor) GetCookiesFile() string {
+	return getActiveCookiesFile()
+}
 
 // NewVideoEditor creates a new VideoEditor instance.
 func NewVideoEditor() *VideoEditor {

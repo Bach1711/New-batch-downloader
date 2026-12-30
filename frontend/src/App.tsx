@@ -31,6 +31,7 @@ interface DownloadItem {
 function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
   const [outputDir, setOutputDir] = useState('')
   const [sessionDir, setSessionDir] = useState('')
+  const [cookiesPath, setCookiesPath] = useState('')
   const [folderRows, setFolderRows] = useState<DownloadFolderRow[]>([])
   const [createChannelSubfolder, setCreateChannelSubfolder] = useState(true)
   const [folderModalOpen, setFolderModalOpen] = useState(false)
@@ -193,6 +194,28 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
       toast.success('Đã chọn thư mục lưu chung cho tất cả kênh')
     } else {
       toast.success(`Đã cấu hình ${vCount} thư mục Video & ${sCount} thư mục Session theo từng kênh`)
+    }
+  }
+
+  const handleSelectCookiesFile = async () => {
+    try {
+      const picked = await VideoEditorAPI.SelectCookiesFile()
+      if (picked) {
+        setCookiesPath(picked)
+        toast.success('Đã gắn file cookies.txt cho yt-dlp (giảm lỗi chống bot YouTube)')
+      }
+    } catch (e) {
+      toast.error('Không thể chọn file cookies: ' + String(e))
+    }
+  }
+
+  const handleClearCookiesFile = async () => {
+    try {
+      await VideoEditorAPI.ClearCookiesFile()
+      setCookiesPath('')
+      toast.info('Đã gỡ file cookies.txt')
+    } catch {
+      // ignore
     }
   }
 
@@ -1075,6 +1098,16 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
         try {
           await VideoEditorAPI.SetActiveSessionDirectory(chSessionDir, true)
           await WailsApp.InitSessionCSVWrapper(chSessionDir)
+          await WailsApp.AddVideosToSession(
+            channelVideos.map((v) => ({
+              channelURL: currentChannelUrl,
+              platform: v.platform || getDomain(v.url),
+              username: getUsernameFromUrl(currentChannelUrl),
+              videoURL: v.url,
+              title: v.title ?? '',
+              viewCount: String(v.viewCount ?? 0),
+            }))
+          )
         } catch (e) {
           console.error('Per-channel session switch error:', e)
         }
@@ -1438,6 +1471,16 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
               try {
                 await VideoEditorAPI.SetActiveSessionDirectory(chSessionDir, true)
                 await WailsApp.InitSessionCSVWrapper(chSessionDir)
+                await WailsApp.AddVideosToSession(
+                  items.map((v) => ({
+                    channelURL: channelUrl === 'unknown' ? targetDir : channelUrl,
+                    platform: v.platform || getDomain(v.url),
+                    username: getUsernameFromUrl(channelUrl === 'unknown' ? '' : channelUrl),
+                    videoURL: v.url,
+                    title: v.title ?? '',
+                    viewCount: String(v.viewCount ?? 0),
+                  }))
+                )
               } catch (e) {
                 console.error('Per-channel session switch error:', e)
               }
@@ -1621,6 +1664,16 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
               try {
                 await VideoEditorAPI.SetActiveSessionDirectory(chSessionDir, true)
                 await WailsApp.InitSessionCSVWrapper(chSessionDir)
+                await WailsApp.AddVideosToSession(
+                  items.map((v) => ({
+                    channelURL: channelUrl === 'unknown' ? targetDir : channelUrl,
+                    platform: v.platform || getDomain(v.url),
+                    username: getUsernameFromUrl(channelUrl === 'unknown' ? '' : channelUrl),
+                    videoURL: v.url,
+                    title: v.title ?? '',
+                    viewCount: String(v.viewCount ?? 0),
+                  }))
+                )
               } catch (e) {
                 console.error('Per-channel session switch error:', e)
               }
@@ -2139,11 +2192,14 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
         <SettingsBar
           outputDir={outputDir}
           sessionDir={sessionDir}
+          cookiesPath={cookiesPath}
           folderRows={folderRows}
           quality={quality}
           threads={threads}
           isDownloading={isDownloading}
           onOpenFolderModal={() => setFolderModalOpen(true)}
+          onSelectCookies={handleSelectCookiesFile}
+          onClearCookies={handleClearCookiesFile}
           onQualityChange={setQuality}
           onThreadsChange={(v) => setThreads(Number(v))}
         />
@@ -2345,21 +2401,27 @@ function App({ onChannelDownloaded, downloadedChannelsBanner }: AppProps = {}) {
 function SettingsBar({
   outputDir,
   sessionDir,
+  cookiesPath,
   folderRows,
   quality,
   threads,
   isDownloading,
   onOpenFolderModal,
+  onSelectCookies,
+  onClearCookies,
   onQualityChange,
   onThreadsChange
 }: {
   outputDir: string
   sessionDir: string
+  cookiesPath: string
   folderRows: DownloadFolderRow[]
   quality: string
   threads: number
   isDownloading: boolean
   onOpenFolderModal: () => void
+  onSelectCookies: () => void
+  onClearCookies: () => void
   onQualityChange: (v: string) => void
   onThreadsChange: (v: string) => void
 }) {
@@ -2460,6 +2522,42 @@ function SettingsBar({
             <option value={3}>3 luồng</option>
             <option value={5}>5 luồng</option>
           </select>
+        </div>
+
+        {/* Optional YouTube cookies.txt */}
+        <div>
+          <label className="text-xs text-slate-400 mb-1 block">Cookies (tùy chọn)</label>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onSelectCookies}
+              disabled={isDownloading}
+              title={
+                cookiesPath
+                  ? `Đang dùng: ${cookiesPath}`
+                  : 'Chọn file cookies.txt nếu YouTube báo xác minh chống bot khi tải số lượng lớn'
+              }
+              className={`h-10 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 ${
+                cookiesPath
+                  ? 'bg-emerald-600/85 hover:bg-emerald-500 text-white'
+                  : 'bg-slate-700/70 hover:bg-slate-600 border border-slate-600 text-slate-200'
+              }`}
+            >
+              <span>🍪</span>
+              <span>{cookiesPath ? 'Đã gắn cookies ✓' : 'cookies.txt'}</span>
+            </button>
+            {cookiesPath && (
+              <button
+                type="button"
+                onClick={onClearCookies}
+                disabled={isDownloading}
+                title="Gỡ file cookies.txt"
+                className="h-10 w-8 rounded-lg bg-slate-700/70 hover:bg-red-600/80 text-slate-300 hover:text-white text-xs transition-colors disabled:opacity-45"
+              >
+                ✕
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

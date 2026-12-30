@@ -9,6 +9,7 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -2568,33 +2569,43 @@ func getYTDLPath() (string, error) {
 	}
 	appDir := filepath.Dir(exePath)
 	appDataDir := GetAppDataDir()
+	exeInfo, exeStatErr := os.Stat(exePath)
 
-	// ============================================================
-	// ƯU TIÊN CAO NHẤT: yt-dlp.exe cùng thư mục với app
-	// ============================================================
-	// Search paths in priority order - ưu tiên cùng thư mục với app
-	searchPaths := []string{
-		filepath.Join(appDir, "yt-dlp.exe"),           // Cùng thư mục với app (ƯU TIÊN CAO NHẤT)
-		filepath.Join(appDir, "bin", "yt-dlp.exe"),    // Thư mục bin con
-		filepath.Join(appDataDir, "yt-dlp.exe"),       // AppData/MASYS
+	// Nếu người dùng tự đặt một bản yt-dlp.exe MỚI HƠN file .exe cạnh app thì ưu tiên dùng bản đó
+	localCandidates := []string{
+		filepath.Join(appDir, "yt-dlp.exe"),
+		filepath.Join(appDir, "bin", "yt-dlp.exe"),
+	}
+	for _, ytDlpPath := range localCandidates {
+		if st, err := os.Stat(ytDlpPath); err == nil {
+			if exeStatErr != nil || st.ModTime().After(exeInfo.ModTime()) {
+				fmt.Printf("[DEBUG] Found newer local yt-dlp at: %s\n", ytDlpPath)
+				return ytDlpPath, nil
+			}
+		}
 	}
 
-	// Thử tìm trong các đường dẫn ưu tiên
-	for _, ytDlpPath := range searchPaths {
+	// Ưu tiên giải nén/cập nhật bản yt-dlp.exe mới nhất được nhúng trong app khi nâng cấp version
+	if extractedPath, err := extractBundledBinary("yt-dlp.exe"); err == nil && extractedPath != "" {
+		fmt.Printf("[DEBUG] Using bundled yt-dlp at: %s\n", extractedPath)
+		return extractedPath, nil
+	}
+
+	// Fallback về các đường dẫn có sẵn trên máy
+	fallbackPaths := []string{
+		filepath.Join(appDir, "yt-dlp.exe"),
+		filepath.Join(appDir, "bin", "yt-dlp.exe"),
+		filepath.Join(appDataDir, "yt-dlp.exe"),
+	}
+	for _, ytDlpPath := range fallbackPaths {
 		if _, err := os.Stat(ytDlpPath); err == nil {
-			fmt.Printf("[DEBUG] Found yt-dlp at (priority): %s\n", ytDlpPath)
+			fmt.Printf("[DEBUG] Found yt-dlp at (fallback): %s\n", ytDlpPath)
 			return ytDlpPath, nil
 		}
 	}
 
-	// ============================================================
-	// FALLBACK: Thử trích xuất từ embedded binary
-	// ============================================================
-	// Try to extract from bundled binaries
-	extractedPath, err := extractBundledBinary("yt-dlp.exe")
-	if err == nil && extractedPath != "" {
-		fmt.Printf("[DEBUG] Extracted yt-dlp to: %s\n", extractedPath)
-		return extractedPath, nil
+	if p, err := exec.LookPath("yt-dlp.exe"); err == nil {
+		return p, nil
 	}
 
 	return "", fmt.Errorf("yt-dlp not found. Please ensure yt-dlp.exe is in the same folder as the application: %s", appDir)
@@ -2612,29 +2623,44 @@ func extractBundledBinary(binaryName string) (string, error) {
 	appDataDir := GetAppDataDir()
 	destPath := filepath.Join(appDataDir, binaryName)
 
-	// Check if already extracted and working
-	if _, err := os.Stat(destPath); err == nil {
-		// Verify it works
-		cmd := exec.Command(destPath, "--version")
-		if err := cmd.Run(); err == nil {
-			return destPath, nil
-		}
-		// Binary exists but doesn't work, delete and re-extract
-		os.Remove(destPath)
-	}
-
-	// Extract from embedded FS
+	// Read embedded binary first so we can detect version/size upgrades cleanly
 	data, err := bundledBinaries.ReadFile("build/bin/" + binaryName)
 	if err != nil {
+		// If not embedded, fall back to existing extracted file if present
+		if _, statErr := os.Stat(destPath); statErr == nil {
+			return destPath, nil
+		}
 		return "", fmt.Errorf("bundled %s not found: %w", binaryName, err)
 	}
 
-	// Write to AppData directory
-	if err := os.WriteFile(destPath, data, 0755); err != nil {
-		return "", fmt.Errorf("failed to write %s: %w", binaryName, err)
+	// Reuse existing extracted binary ONLY if its byte size matches the newly bundled binary and it works
+	if st, statErr := os.Stat(destPath); statErr == nil && st.Size() == int64(len(data)) {
+		cmd := exec.Command(destPath, "--version")
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		if runErr := cmd.Run(); runErr == nil {
+			return destPath, nil
+		}
 	}
 
-	fmt.Printf("[INFO] Extracted %s to %s\n", binaryName, destPath)
+	// Write atomically via temp file so updated binaries replace outdated ones safely
+	tmpPath := destPath + ".new"
+	if err := os.WriteFile(tmpPath, data, 0755); err != nil {
+		// If target already exists and works, don't fail startup
+		if _, statErr := os.Stat(destPath); statErr == nil {
+			return destPath, nil
+		}
+		return "", fmt.Errorf("failed to write %s: %w", binaryName, err)
+	}
+	_ = os.Remove(destPath)
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		if _, statErr := os.Stat(destPath); statErr == nil {
+			return destPath, nil
+		}
+		return "", fmt.Errorf("failed to install %s: %w", binaryName, err)
+	}
+
+	fmt.Printf("[INFO] Extracted/Updated %s to %s (%d bytes)\n", binaryName, destPath, len(data))
 	return destPath, nil
 }
 
@@ -4112,6 +4138,158 @@ func (a *App) DownloadVideoWithQuality(url string, outputDir string, quality str
 }
 
 // DownloadVideoDirect downloads video directly to outputDir (no subfolder creation)
+var (
+	ytJSRuntimeOnce sync.Once
+	ytJSRuntimeArgs []string
+	reYouTubeID     = regexp.MustCompile(`(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})`)
+)
+
+func detectYTDLPJSRuntimeArgs() []string {
+	ytJSRuntimeOnce.Do(func() {
+		if p, err := exec.LookPath("deno.exe"); err == nil && p != "" {
+			ytJSRuntimeArgs = []string{"--js-runtimes", "deno:" + p}
+			return
+		}
+		if p, err := exec.LookPath("deno"); err == nil && p != "" {
+			ytJSRuntimeArgs = []string{"--js-runtimes", "deno:" + p}
+			return
+		}
+		if p, err := exec.LookPath("node.exe"); err == nil && p != "" {
+			ytJSRuntimeArgs = []string{"--js-runtimes", "node:" + p}
+			return
+		}
+		if p, err := exec.LookPath("node"); err == nil && p != "" {
+			ytJSRuntimeArgs = []string{"--js-runtimes", "node:" + p}
+			return
+		}
+		defaultNode := `C:\Program Files\nodejs\node.exe`
+		if _, err := os.Stat(defaultNode); err == nil {
+			ytJSRuntimeArgs = []string{"--js-runtimes", "node:" + defaultNode}
+		}
+	})
+	return ytJSRuntimeArgs
+}
+
+// youtubeSortForQuality uses yt-dlp's "res" (= min(width, height)) so both horizontal 16:9
+// and vertical 9:16 Shorts respect the chosen quality accurately while preferring native mp4/m4a.
+func youtubeSortForQuality(quality string) string {
+	switch strings.ToLower(strings.TrimSpace(quality)) {
+	case "480p":
+		return "res:480,ext:mp4:m4a"
+	case "720p":
+		return "res:720,ext:mp4:m4a"
+	case "1080p":
+		return "res:1080,ext:mp4:m4a"
+	default:
+		return "ext:mp4:m4a"
+	}
+}
+
+func extractYouTubeIDFromURL(rawURL string) string {
+	m := reYouTubeID.FindStringSubmatch(rawURL)
+	if len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
+func hasFileWithVideoID(dir, videoID string) bool {
+	if videoID == "" {
+		return false
+	}
+	marker := "[" + videoID + "]"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		lower := strings.ToLower(name)
+		if strings.HasSuffix(lower, ".part") || strings.HasSuffix(lower, ".ytdl") || strings.HasSuffix(lower, ".tmp") {
+			continue
+		}
+		if strings.Contains(name, marker) {
+			if info, err := e.Info(); err == nil && info.Size() > 1024 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractYTDLPErrorMessage(stderr string) string {
+	lower := strings.ToLower(stderr)
+	switch {
+	case strings.Contains(lower, "no space left on device"):
+		return "Ổ đĩa đích đã đầy (No space left on device)"
+	case strings.Contains(lower, "http error 429") || strings.Contains(lower, "too many requests"):
+		return "YouTube giới hạn tốc độ (HTTP 429)"
+	case strings.Contains(lower, "http error 403") || strings.Contains(lower, "forbidden"):
+		return "Bị chặn truy cập tạm thời (HTTP 403)"
+	case strings.Contains(lower, "private video"):
+		return "Video riêng tư (Private)"
+	case strings.Contains(lower, "video unavailable") || strings.Contains(lower, "has been removed"):
+		return "Video không khả dụng hoặc đã bị xóa"
+	case strings.Contains(lower, "members-only") || strings.Contains(lower, "join this channel"):
+		return "Video dành riêng cho hội viên"
+	case strings.Contains(lower, "sign in to confirm your age"):
+		return "Video giới hạn độ tuổi (cần gắn cookies.txt)"
+	case strings.Contains(lower, "not a bot") || strings.Contains(lower, "confirm you"):
+		return "YouTube yêu cầu xác minh chống bot (hãy gắn file cookies.txt hoặc đổi IP / nghỉ một lúc)"
+	}
+
+	lines := strings.Split(stderr, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(line, "ERROR:") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "ERROR:"))
+			return truncateString(line, 160)
+		}
+	}
+	trimmed := strings.TrimSpace(stderr)
+	if trimmed != "" {
+		return truncateString(trimmed, 160)
+	}
+	return "Lỗi yt-dlp không xác định"
+}
+
+func isPermanentYTDLPError(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	permanentHints := []string{
+		"private video",
+		"video unavailable",
+		"has been removed",
+		"members-only",
+		"join this channel",
+		"copyright claim",
+		"terminated",
+		"sign in to confirm your age",
+		"not a bot",
+		"no space left on device",
+		"unsupported url",
+	}
+	for _, h := range permanentHints {
+		if strings.Contains(lower, h) {
+			return true
+		}
+	}
+	return false
+}
+
+func sleepWithStopCheck(d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if stopRequested.Load() {
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return !stopRequested.Load()
+}
+
 func (a *App) DownloadVideoDirect(url string, outputDir string, quality string) error {
 	// Check stop immediately at start
 	if stopRequested.Load() {
@@ -4121,192 +4299,203 @@ func (a *App) DownloadVideoDirect(url string, outputDir string, quality string) 
 	platform := getPlatformName(url)
 
 	// Download directly to outputDir — NO subfolder creation
-	fmt.Printf("[DEBUG] DownloadVideoDirect to: %s\n", outputDir)
+	fmt.Printf("[DEBUG] DownloadVideoDirect to: %s (quality=%s)\n", outputDir, quality)
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return fmt.Errorf("khong the tao thu muc: %w", err)
 	}
-
-	// Snapshot files before download
-	beforeFiles := snapshotFiles(outputDir)
 
 	ytDlpPath, err := getYTDLPath()
 	if err != nil {
 		return fmt.Errorf("khong tim thay yt-dlp: %w", err)
 	}
+	ffmpegPath, _ := getFFmpegPath()
 
-	fmt.Printf("[DEBUG] Downloading: %s\n", url)
+	videoID := extractYouTubeIDFromURL(url)
+	const maxAttempts = 3
+	var lastErrMsg string
 
-	// Tạo context có thể hủy để kill tiến trình yt-dlp
-	ctx, cancel := context.WithCancel(context.Background())
-
-	// Lưu cancel function vào biến toàn cục để StopDownload() có thể gọi
-	cancelMutex.Lock()
-	cancelDownload = cancel
-	cancelMutex.Unlock()
-
-	// defer cancel() để dọn dẹp khi tải xong tự nhiên
-	defer cancel()
-
-	// Build command - sử dụng CommandContext thay vì Command
-	var cmd *exec.Cmd
-
-	if platform == "TikTok" {
-		cleanURL := url
-		if idx := strings.Index(cleanURL, "?"); idx > 0 {
-			cleanURL = cleanURL[:idx]
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if stopRequested.Load() {
+			return fmt.Errorf("da dung")
 		}
-		cmd = exec.CommandContext(ctx, ytDlpPath,
+		if attempt > 1 {
+			backoff := time.Duration(attempt*2) * time.Second
+			fmt.Printf("[RETRY] Attempt %d/%d for %s after %v...\n", attempt, maxAttempts, truncateURL(url), backoff)
+			if !sleepWithStopCheck(backoff) {
+				return fmt.Errorf("da dung")
+			}
+		}
+
+		// Snapshot files before this attempt
+		beforeFiles := snapshotFiles(outputDir)
+
+		// Per-attempt timeout so a hung connection never blocks a worker forever
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+
+		// Keep backward compatibility with StopDownload() while activeJobs kills all concurrent PIDs
+		cancelMutex.Lock()
+		cancelDownload = cancel
+		cancelMutex.Unlock()
+
+		args := []string{
 			"--no-check-certificate",
 			"--no-playlist",
-			"--format", "best",
 			"--no-warnings",
+			"--retries", "5",
+			"--fragment-retries", "5",
+			"--retry-sleep", "http:exp=2:20",
+			"--sleep-requests", "0.75",
+			"--socket-timeout", "30",
+			"--windows-filenames",
+			"--trim-filenames", "120",
 			"-P", outputDir,
-			"-o", "%(title)s.%(ext)s",
-			cleanURL,
-		)
-	} else if platform == "Facebook" || platform == "Instagram" {
-		cmd = exec.CommandContext(ctx, ytDlpPath,
-			"--no-check-certificate",
-			"--no-playlist",
-			"-f", "best",
-			"--no-warnings",
-			"-P", outputDir,
-			"-o", "%(title)s.%(ext)s",
-			url,
-		)
-	} else {
-		cmd = exec.CommandContext(ctx, ytDlpPath,
-			"--no-check-certificate",
-			"--no-playlist",
-			"-f", "bestvideo+bestaudio/best",
-			"--merge-output-format", "mp4",
-			"--no-warnings",
-			"-P", outputDir,
-			"-o", "%(title)s.%(ext)s",
-			url,
-		)
-	}
+			"-o", "%(title).100B [%(id)s].%(ext)s",
+		}
+		if ffmpegPath != "" {
+			args = append(args, "--ffmpeg-location", filepath.Dir(ffmpegPath))
+		}
+		if cookiesFile := getActiveCookiesFile(); cookiesFile != "" {
+			args = append(args, "--cookies", cookiesFile)
+		}
 
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | 0x08000000,
-	}
+		targetURL := url
+		if platform == "TikTok" {
+			if idx := strings.Index(targetURL, "?"); idx > 0 {
+				targetURL = targetURL[:idx]
+			}
+			args = append(args, "--format", "best")
+		} else if platform == "Facebook" || platform == "Instagram" {
+			args = append(args, "-f", "best")
+		} else {
+			// YouTube & other platforms: enable JS runtime if available + respect quality selector
+			args = append(args, detectYTDLPJSRuntimeArgs()...)
+			if attempt >= 2 {
+				args = append(args, "--extractor-args", "youtube:player_client=android_vr,tv_simply,web")
+			}
+			args = append(args,
+				"-f", "bv*+ba/b",
+				"-S", youtubeSortForQuality(quality),
+				"--merge-output-format", "mp4",
+			)
+		}
+		args = append(args, targetURL)
 
-	// Capture stderr for error checking
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+		cmd := exec.CommandContext(ctx, ytDlpPath, args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | 0x08000000,
+		}
 
-	// Add to active jobs for stop functionality
-	jobMutex.Lock()
-	jobID := activeJobID
-	activeJobID++
-	activeJobs[jobID] = cmd
-	jobMutex.Unlock()
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
 
-	// Start process
-	if err := cmd.Start(); err != nil {
+		// Add to active jobs for stop functionality
+		jobMutex.Lock()
+		jobID := activeJobID
+		activeJobID++
+		activeJobs[jobID] = cmd
+		jobMutex.Unlock()
+
+		if startErr := cmd.Start(); startErr != nil {
+			cancel()
+			jobMutex.Lock()
+			delete(activeJobs, jobID)
+			jobMutex.Unlock()
+			lastErrMsg = fmt.Sprintf("Lỗi khởi chạy yt-dlp: %v", startErr)
+			continue
+		}
+
+		pid := cmd.Process.Pid
+		fmt.Printf("[DEBUG] Process started with PID: %d (attempt %d/%d)\n", pid, attempt, maxAttempts)
+
+		stopCh := make(chan bool, 1)
+		stopped := atomic.Bool{}
+		go func() {
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-stopSignalCh:
+					stopped.Store(true)
+					killProcessTree(pid)
+					return
+				case <-ticker.C:
+					if stopRequested.Load() {
+						stopped.Store(true)
+						killProcessTree(pid)
+						return
+					}
+				}
+			}
+		}()
+
+		waitErr := cmd.Wait()
+		select {
+		case stopCh <- true:
+		default:
+		}
+		cancel()
+
 		jobMutex.Lock()
 		delete(activeJobs, jobID)
 		jobMutex.Unlock()
-		return fmt.Errorf("loi khoi dong: %w", err)
-	}
 
-	pid := cmd.Process.Pid
-	fmt.Printf("[DEBUG] Process started with PID: %d\n", pid)
-
-	// Create a stop checker goroutine - continuously check for stop request
-	stopCh := make(chan bool, 1)
-	stopped := atomic.Bool{}
-	go func() {
-		ticker := time.NewTicker(100 * time.Millisecond) // Reduced from 500ms to 100ms
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopCh:
-				return
-			case <-stopSignalCh: // Listen for global stop signal
-				stopped.Store(true)
-				fmt.Printf("[DEBUG] Stop signal received for PID %d, killing process...\n", pid)
-				killProcessTree(pid)
-				return
-			case <-ticker.C:
-				if stopRequested.Load() {
-					stopped.Store(true)
-					fmt.Printf("[DEBUG] Stop requested for PID %d, killing process...\n", pid)
-					killProcessTree(pid)
-					return
-				}
-			}
+		// User actively pressed stop
+		if stopped.Load() || stopRequested.Load() {
+			cleanupNewFiles(outputDir, beforeFiles)
+			return fmt.Errorf("da dung")
 		}
-	}()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			cleanupNewFiles(outputDir, beforeFiles)
+			lastErrMsg = "Hết thời gian chờ tải video (timeout 6 phút)"
+			continue
+		}
 
-	// Wait for process - blocking
-	result := cmd.Wait()
+		stdoutContent := strings.TrimSpace(stdout.String())
+		stderrContent := strings.TrimSpace(stderr.String())
+		combinedLower := strings.ToLower(stdoutContent + "\n" + stderrContent)
 
-	// Signal stop checker to stop
-	select {
-	case stopCh <- true:
-	default:
-	}
-
-	// Cleanup active job
-	jobMutex.Lock()
-	delete(activeJobs, jobID)
-	jobMutex.Unlock()
-
-	// Check if context was cancelled (user pressed stop)
-	if ctx.Err() == context.Canceled {
-		log.Println("Tiến trình tải bị HỦY bởi người dùng (context canceled)")
-		cleanupNewFiles(outputDir, beforeFiles)
-		// KHÔNG ghi vào failed-links.txt vì đây là user chủ động dừng
-		return fmt.Errorf("da dung")
-	}
-
-	// Check if was stopped by our goroutine OR immediately check stopRequested after Wait
-	if stopped.Load() || stopRequested.Load() {
-		SaveFailedLink(url, outputDir)
-		cleanupNewFiles(outputDir, beforeFiles)
-		return fmt.Errorf("da dung")
-	}
-
-	// Check for errors
-	stderrContent := strings.TrimSpace(stderr.String())
-
-	// Check exit code
-	if result != nil || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0) {
-		fmt.Printf("[DEBUG] yt-dlp exited with error: %v, code: %d\n", result, cmd.ProcessState.ExitCode())
-		fmt.Printf("[DEBUG] Stderr: %s\n", truncateString(stderrContent, 500))
-
-		// Check if already downloaded (not an error)
-		if strings.Contains(strings.ToLower(stderrContent), "already been downloaded") ||
-			strings.Contains(strings.ToLower(stderrContent), "video is already registered") {
-			fmt.Printf("[INFO] Video already in archive\n")
+		// Treat already-downloaded videos as success (fixes false "Khong co file moi tao ra" error)
+		if strings.Contains(combinedLower, "has already been downloaded") ||
+			strings.Contains(combinedLower, "already been downloaded") ||
+			strings.Contains(combinedLower, "video is already registered") {
+			fmt.Printf("[INFO] Video already exists on disk: %s\n", url)
 			return nil
 		}
 
-		SaveFailedLink(url, outputDir)
-		return fmt.Errorf("Loi yt-dlp")
-	}
-
-	// Verify new files were created
-	afterFiles := snapshotFiles(outputDir)
-	newFileCount := 0
-	newFileNames := []string{}
-	for path := range afterFiles {
-		if _, existed := beforeFiles[path]; !existed {
-			newFileCount++
-			newFileNames = append(newFileNames, filepath.Base(path))
+		if waitErr != nil || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0) {
+			lastErrMsg = extractYTDLPErrorMessage(stderrContent)
+			fmt.Printf("[DEBUG] yt-dlp failed (attempt %d/%d): %s\n", attempt, maxAttempts, lastErrMsg)
+			if isPermanentYTDLPError(stderrContent) {
+				break
+			}
+			continue
 		}
+
+		// Verify file exists (either newly created or matching [videoID] in outputDir)
+		afterFiles := snapshotFiles(outputDir)
+		newFileCount := 0
+		for path := range afterFiles {
+			if _, existed := beforeFiles[path]; !existed {
+				newFileCount++
+			}
+		}
+		if newFileCount > 0 || hasFileWithVideoID(outputDir, videoID) {
+			fmt.Printf("[SUCCESS] Downloaded: %s (attempt %d, newFiles=%d)\n", url, attempt, newFileCount)
+			return nil
+		}
+
+		lastErrMsg = "Không tạo được file video đầu ra"
 	}
 
-	if newFileCount == 0 {
-		fmt.Printf("[WARN] No new files created for: %s\n", url)
-		fmt.Printf("[DEBUG] Stderr: %s\n", truncateString(stderrContent, 300))
-		SaveFailedLink(url, outputDir)
-		return fmt.Errorf("Khong co file moi tao ra")
+	SaveFailedLink(url, outputDir)
+	if lastErrMsg == "" {
+		lastErrMsg = "Lỗi tải video"
 	}
-
-	fmt.Printf("[SUCCESS] Downloaded: %s (%d files)\n", url, newFileCount)
-	return nil
+	return fmt.Errorf("%s", lastErrMsg)
 }
 
 // cleanupNewFiles removes files created during a failed download
@@ -5445,94 +5634,116 @@ func (a *App) GetChannelVideosWithDetails(channelURL string) ([]VideoMetadata, e
 
 	platform := getPlatformName(channelURL)
 
-	// Step 1: Get all video IDs quickly using flat-playlist + print id
-	fmt.Printf("[GetChannelVideosWithDetails] Step 1: Fetching video IDs from %s\n", channelURL)
-	idArgs := []string{
+	// Single fast flat-playlist JSON request: fetches URL, Title, ViewCount, Duration in ~2-3s
+	// without firing hundreds of per-video requests that trigger YouTube's anti-bot IP block.
+	fmt.Printf("[GetChannelVideosWithDetails] Fast flat-playlist scan: %s\n", channelURL)
+	args := []string{
 		"--flat-playlist",
-		"--print", "%(id)s",
+		"--dump-json",
+		"--ignore-errors",
 		"--no-warnings",
 		"--no-check-certificate",
 		"--playlist-end", "5000",
 	}
+	if cookiesFile := getActiveCookiesFile(); cookiesFile != "" {
+		args = append(args, "--cookies", cookiesFile)
+	}
+	if platform == "TikTok" {
+		args = append(args, "--geo-bypass", "--geo-bypass-country", "US")
+	}
+	args = append(args, channelURL)
+
+	cmd := runYTDL(ytDlpPath, args...)
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runErr := cmd.Run()
+	rawOut := stdout.Bytes()
+
+	// Parse whatever JSON lines succeeded even if yt-dlp returned a partial exit error
+	if len(bytes.TrimSpace(rawOut)) > 0 {
+		metas, parseErr := parseVideoMetadata(rawOut, platform)
+		if parseErr == nil && len(metas) > 0 {
+			// Normalize URLs & deduplicate
+			results := make([]VideoMetadata, 0, len(metas))
+			seenURL := make(map[string]bool, len(metas))
+			for _, m := range metas {
+				u := strings.TrimSpace(m.URL)
+				if u == "" {
+					continue
+				}
+				if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+					if platform == "YouTube" {
+						u = "https://www.youtube.com/watch?v=" + u
+					} else if platform == "TikTok" {
+						u = "https://www.tiktok.com/@/video/" + u
+					}
+				}
+				m.URL = u
+				if !seenURL[u] {
+					seenURL[u] = true
+					results = append(results, m)
+				}
+			}
+			if len(results) > 0 {
+				fmt.Printf("[GetChannelVideosWithDetails] Fast scan got %d videos\n", len(results))
+				return results, nil
+			}
+		}
+	}
+
+	// Fallback: --flat-playlist --print %(id)s (never discard found IDs!)
+	fmt.Printf("[GetChannelVideosWithDetails] Fallback ID scan (prev err=%v, stderr=%s)\n", runErr, truncateString(strings.TrimSpace(stderr.String()), 200))
+	idArgs := []string{
+		"--flat-playlist",
+		"--print", "%(id)s",
+		"--ignore-errors",
+		"--no-warnings",
+		"--no-check-certificate",
+		"--playlist-end", "5000",
+	}
+	if cookiesFile := getActiveCookiesFile(); cookiesFile != "" {
+		idArgs = append(idArgs, "--cookies", cookiesFile)
+	}
 	idArgs = append(idArgs, channelURL)
 
 	idCmd := runYTDL(ytDlpPath, idArgs...)
-	idOutput, idErr := idCmd.CombinedOutput()
-	if idErr != nil {
-		fmt.Printf("GetChannelVideosWithDetails: yt-dlp ID fetch error: %v\nOutput: %s\n", idErr, string(idOutput))
-		return []VideoMetadata{}, fmt.Errorf("yt-dlp error: %v", idErr)
-	}
+	var idStdout bytes.Buffer
+	var idStderr bytes.Buffer
+	idCmd.Stdout = &idStdout
+	idCmd.Stderr = &idStderr
+	idErr := idCmd.Run()
 
-	// Parse video IDs
-	rawIDs := strings.Split(strings.TrimSpace(string(idOutput)), "\n")
-	var videoIDs []string
+	rawIDs := strings.Split(strings.TrimSpace(idStdout.String()), "\n")
+	results := make([]VideoMetadata, 0, len(rawIDs))
 	seen := make(map[string]bool)
 	for _, line := range rawIDs {
 		id := strings.TrimSpace(line)
-		if id != "" && !seen[id] {
-			seen[id] = true
-			videoIDs = append(videoIDs, id)
+		if id == "" || seen[id] || strings.Contains(id, " ") {
+			continue
 		}
-	}
-	fmt.Printf("[GetChannelVideosWithDetails] Found %d video IDs\n", len(videoIDs))
-
-	if len(videoIDs) == 0 {
-		return []VideoMetadata{}, nil
-	}
-
-	// Step 2: Build video URLs
-	var videoURLs []string
-	switch platform {
-	case "YouTube":
-		for _, id := range videoIDs {
-			videoURLs = append(videoURLs, "https://www.youtube.com/watch?v="+id)
+		seen[id] = true
+		var u string
+		if platform == "TikTok" {
+			u = "https://www.tiktok.com/@/video/" + id
+		} else {
+			u = "https://www.youtube.com/watch?v=" + id
 		}
-	case "TikTok":
-		for _, id := range videoIDs {
-			videoURLs = append(videoURLs, "https://www.tiktok.com/@/video/"+id)
-		}
-	default:
-		for _, id := range videoIDs {
-			videoURLs = append(videoURLs, "https://www.youtube.com/watch?v="+id)
-		}
+		results = append(results, VideoMetadata{URL: u})
 	}
 
-	// Step 3: Fetch full metadata in parallel batches
-	metadataChan := make(chan VideoMetadata, len(videoURLs))
-	errChan := make(chan error, len(videoURLs))
-	sem := make(chan struct{}, 8) // 8 concurrent workers
-
-	var wg sync.WaitGroup
-	for i, videoURL := range videoURLs {
-		wg.Add(1)
-		go func(idx int, url string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			meta := a.fetchVideoMetadata(ytDlpPath, url, platform)
-			metadataChan <- meta
-		}(i, videoURL)
+	if len(results) > 0 {
+		fmt.Printf("[GetChannelVideosWithDetails] Fallback ID scan got %d videos\n", len(results))
+		return results, nil
 	}
 
-	// Close channels when done
-	go func() {
-		wg.Wait()
-		close(metadataChan)
-		close(errChan)
-	}()
-
-	var results []VideoMetadata
-	seenURL := make(map[string]bool)
-	for meta := range metadataChan {
-		if meta.URL != "" && !seenURL[meta.URL] {
-			seenURL[meta.URL] = true
-			results = append(results, meta)
-		}
+	if idErr != nil {
+		errMsg := extractYTDLPErrorMessage(idStderr.String())
+		return []VideoMetadata{}, fmt.Errorf("%s", errMsg)
 	}
-
-	fmt.Printf("[GetChannelVideosWithDetails] Got metadata for %d videos\n", len(results))
-	return results, nil
+	return []VideoMetadata{}, nil
 }
 
 // fetchVideoMetadata fetches full metadata for a single video URL using yt-dlp --no-playlist
@@ -5542,6 +5753,9 @@ func (a *App) fetchVideoMetadata(ytDlpPath, videoURL, platform string) VideoMeta
 		"--no-warnings",
 		"--no-check-certificate",
 		"--no-playlist",
+	}
+	if cookiesFile := getActiveCookiesFile(); cookiesFile != "" {
+		args = append(args, "--cookies", cookiesFile)
 	}
 	if platform == "TikTok" {
 		args = append(args, "--geo-bypass", "--geo-bypass-country", "US")
@@ -5754,7 +5968,7 @@ const (
 
 // appVersion is embedded directly into the binary at build time.
 // Update this value for each release, and keep wails.json in sync.
-const appVersion = "1.3.1"
+const appVersion = "1.3.2"
 
 type UpdateInfo struct {
 	HasUpdate  bool   `json:"hasUpdate"`
